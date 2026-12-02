@@ -149,7 +149,8 @@ class SpiControllerModel(Peer):
     """SPI controller (push-pull SCK, MOSI, CS#) for testing an engine target.
 
     frames: list of frames, each a list of `bits`-bit words sent MSB first under
-    one CS# assertion, at `sck_hz`. CS# lead (fall to first edge) and lag (last
+    one CS# assertion, at `sck_hz`. MOSI changes `mosi_delay` clks after
+    its shift edge (or CS# fall). CS# lead (fall to first edge) and lag (last
     edge to rise) are one SCK half period; frames are `gap_half` half periods
     apart. MISO is sampled on the sampling edge from the pad level of the clk
     before the edge. `miso_setup` records, for every sampling edge, how many
@@ -157,7 +158,7 @@ class SpiControllerModel(Peer):
     """
 
     def __init__(self, sck, mosi, miso, cs, cpol, cpha, bits, frames, sck_hz, start=100,
-                 gap_half=4):
+                 gap_half=4, mosi_delay=3):
         self.sck, self.mosi, self.miso, self.cs = sck, mosi, miso, cs
         self.bits = bits
         self.pins = (sck, mosi, cs)
@@ -179,8 +180,16 @@ class SpiControllerModel(Peer):
             h += 2 * len(bits_) + 1
             ev.append((h, 1, cpol, None, False))
             h += gap_half
-        self.sched = [(start + round(t * half), cs_, sck_, mosi_, smp)
-                      for t, cs_, sck_, mosi_, smp in ev]
+        # MOSI changes `mosi_delay` clks after its shift edge (controller
+        # output delay), so a target that samples on the wrong edge reads the
+        # wrong bit instead of racing the edge.
+        sched = []
+        for t, cs_, sck_, mosi_, smp in ev:
+            c = start + round(t * half)
+            sched.append((c, 0, cs_, sck_, None, smp))
+            if mosi_ is not None:
+                sched.append((c + mosi_delay, 1, None, None, mosi_, False))
+        self.sched = [x[:1] + x[2:] for x in sorted(sched, key=lambda x: (x[0], x[1]))]
         self.end = self.sched[-1][0]
         self.state = dict(cs=1, sck=cpol, mosi=0)
         self.idx = 0
@@ -196,7 +205,8 @@ class SpiControllerModel(Peer):
         while self.idx < len(self.sched) and self.sched[self.idx][0] <= cycle:
             _, cs_, sck_, mosi_, smp = self.sched[self.idx]
             self.idx += 1
-            self.state["cs"], self.state["sck"] = cs_, sck_
+            if cs_ is not None:
+                self.state["cs"], self.state["sck"] = cs_, sck_
             if mosi_ is not None:
                 self.state["mosi"] = mosi_
             if smp:
