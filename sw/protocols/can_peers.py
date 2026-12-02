@@ -362,10 +362,13 @@ def chip_timing(bitrate, sp=0.75, sjw=2):
     wb = min(ws, T - wsp)
     if T - wsp - wb < POST_SP:          # bit.asm reaches t2 ~POST_SP clks after the
         wb = T - wsp                     # sample: a shorter phase A cannot be timed
-    # Edges are dated by the R35 match stamp, so no latency constants.
-    d = dict(WS=ws, WB=wb, WA=T - wsp - wb, WT2=T - wsp)
+    # Edges are dated by the R35 match stamp, so no latency constants. ISA v4
+    # anchors (`mov deadline, ~since|null|~null`) land 1 clk later than v3:
+    # X is 1 shorter so an anchored sample point is where it was, and the
+    # sample -> next-bit constants are 1 longer so each bit stays T clks.
+    d = dict(WS=ws, WB=wb + 1, WA=T - wsp - wb, WT2=T - wsp + 1)
     assert ws <= wsp and all(0 <= v <= 255 for v in d.values()), d
-    return T, wsp - ws, d
+    return T, wsp - ws - 1, d
 
 
 def tx_words(frame: Frame) -> list[int]:
