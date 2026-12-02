@@ -1,0 +1,1 @@
+../../../rtl/sync/sync_2ff.v

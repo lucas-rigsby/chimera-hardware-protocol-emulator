@@ -13,6 +13,10 @@ results.xml
 # Nonessential working notes (kept locally, not published)
 docs/competitive_analysis.md
 docs/sram_integration.md
-.venv/
+.venv
 formal/*/
 tb/sim_build/
+# T6 skeleton: Tiny Tapeout tools checkout and generated files
+asic/t6_skeleton/tt/
+asic/t6_skeleton/src/config_merged.json
+asic/t6_skeleton/test/gate_level_netlist.v

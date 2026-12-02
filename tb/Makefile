@@ -5,7 +5,7 @@
 SIM ?= icarus
 TOPLEVEL_LANG = verilog
 RTL = $(abspath ../rtl)
-BLOCKS = pe_fifo sync
+BLOCKS = pe_fifo sync t6_skeleton
 
 all: $(BLOCKS)
 
@@ -19,6 +19,11 @@ sync:
 	  COCOTB_TOPLEVEL=sync_tb COCOTB_TEST_MODULES=test_sync \
 	  VERILOG_SOURCES="$(RTL)/sync/sync_2ff.v $(RTL)/sync/rst_sync.v $(abspath sync_tb.v)" \
 	  SIM_BUILD=sim_build/sync
+
+# T6 skeleton (all 10 SRAM macros): its cocotb test lives in the Tiny Tapeout
+# project layout under asic/t6_skeleton/test
+t6_skeleton:
+	$(MAKE) -C ../asic/t6_skeleton/test
 
 .PHONY: all $(BLOCKS)
 
