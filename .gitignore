@@ -14,6 +14,5 @@ results.xml
 docs/competitive_analysis.md
 docs/sram_integration.md
 .venv/
-formal/*_prove/
-formal/*_cover/
+formal/*/
 tb/sim_build/
