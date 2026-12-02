@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Protocol Emulator Playground</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>Protocol Emulator Playground</h1>
+    <p class="sub">Write engine firmware and watch it run, cycle by cycle, on the same assembler and
+      reference model the RTL is checked against. Everything runs in your browser.
+      50 MHz clock: 1 clk = 20 ns.</p>
+  </div>
+  <span id="status" class="pill loading">Loading Python…</span>
+</header>
+
+<main class="grid">
+  <section class="left">
+    <div class="row">
+      <label for="example">Example</label>
+      <select id="example"></select>
+    </div>
+    <p id="blurb" class="blurb"></p>
+
+    <div class="editor" id="editorWrap">
+      <pre class="gutter" id="gutter" aria-hidden="true"></pre>
+      <textarea id="source" spellcheck="false" autocapitalize="off" autocomplete="off"
+                aria-label="Assembly source"></textarea>
+    </div>
+
+    <details id="cfgBox">
+      <summary>Engine and stimulus settings (JSON)</summary>
+      <textarea id="cfg" spellcheck="false" aria-label="Configuration JSON"></textarea>
+      <p class="hint">Pins, shift setup, PERIOD, TX words, input stimulus and cycle count.
+        Field reference in <code>runner.py</code>.</p>
+    </details>
+
+    <div class="row actions">
+      <button id="run" class="primary" disabled>Run <kbd>Ctrl</kbd>+<kbd>Enter</kbd></button>
+      <button id="share" disabled>Copy share link</button>
+      <span id="runInfo" class="muted"></span>
+    </div>
+  </section>
+
+  <section class="right">
+    <div id="error" class="error" hidden></div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Waveform</h2>
+        <span class="muted">Click: cursor. Shift-click: marker. Wheel: zoom. Drag: pan.</span>
+        <span id="measure" class="measure"></span>
+      </div>
+      <canvas id="wave" height="260"></canvas>
+    </div>
+
+    <div class="two">
+      <div class="panel">
+        <div class="panel-head"><h2>State at cursor</h2><span id="cursorInfo" class="muted"></span></div>
+        <table id="state" class="kv"></table>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Listing</h2><span class="muted">address · word · source</span></div>
+        <div id="listing" class="listing"></div>
+      </div>
+    </div>
+
+    <div class="two">
+      <div class="panel">
+        <div class="panel-head"><h2>RX FIFO</h2><span class="muted">words the host popped</span></div>
+        <div id="rx" class="rx"></div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h2>Timing</h2><span class="muted"><code>.timing</code> annotations, as observed in this run</span></div>
+        <table id="timing" class="kv"></table>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="foot">
+  Source: <code>sw/asm</code> (assembler), <code>sw/iss</code> (cycle-exact reference model),
+  <code>site/playground/runner.py</code>. Timing here is what this simulation did; the spec's
+  guarantees are in <code>docs/spec.md</code>.
+</footer>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.26.4/full/pyodide.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

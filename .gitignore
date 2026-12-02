@@ -1,0 +1,19 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# hardening and simulation outputs
+runs/
+sim_build/
+*.vcd
+*.fst
+results.xml
+# Claude Code files (launch config, local settings, session worktrees)
+.claude/
+# Nonessential working notes (kept locally, not published)
+docs/competitive_analysis.md
+docs/sram_integration.md
+.venv/
+formal/*_prove/
+formal/*_cover/
+tb/sim_build/
