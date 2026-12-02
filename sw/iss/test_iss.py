@@ -24,7 +24,7 @@ def test_directed():
         assert fn() == want, why
 
 
-def test_stuffing_properties(n_iter=3000, seed=1):
+def check_stuffing_properties(n_iter=3000, seed=1):
     """P9: no N+1 equal line bits (identical mode); P10: destuff(stuff(x)) == x."""
     rng = random.Random(seed)
     classes = {"stuffed": 0, "unstuffed": 0, "ones_mode": 0}
@@ -55,7 +55,7 @@ def test_stuff_error_detected(seed=2):
         assert err
 
 
-def test_crc_rules(n_iter=2000, seed=3):
+def check_crc_rules(n_iter=2000, seed=3):
     """P11/R13: engine CRC (via OUT of 1-8 bits) equals the bit-serial rule."""
     rng = random.Random(seed)
     classes = {"lsb": 0, "msb": 0, "w1": 0, "w32": 0}
@@ -144,7 +144,7 @@ def sweep(n_systems=60, seed=5):
     return total
 
 
-def test_record_replay_p14(n_traces=None, seed=6):
+def check_record_replay_p14(n_traces=None, seed=6):
     """P14: replay(record(trace)) == trace shifted by a constant, for random legal
     traces. Default 100 traces for CI speed; `python3 sw/iss/test_iss.py --p14`
     runs the 1000 the spec asks for."""
@@ -195,15 +195,29 @@ def test_sweep_coverage():
     assert not missing, f"generator never reached: {missing}"
 
 
+# pytest entry points: the check_* functions return their statistics for the
+# command-line report below; pytest wants tests that return None.
+def test_stuffing_properties():
+    check_stuffing_properties()
+
+
+def test_crc_rules():
+    check_crc_rules()
+
+
+def test_record_replay_p14():
+    check_record_replay_p14()
+
+
 if __name__ == "__main__":
     if "--p14" in sys.argv:
-        print("P14:", test_record_replay_p14(1000))
+        print("P14:", check_record_replay_p14(1000))
         sys.exit(0)
     test_directed()
     print("directed:", len(DIRECTED), "examples pass")
-    print("stuffing P9/P10:", test_stuffing_properties())
+    print("stuffing P9/P10:", check_stuffing_properties())
     test_stuff_error_detected()
-    print("crc P11:", test_crc_rules())
+    print("crc P11:", check_crc_rules())
     test_encoding_generator()
     print("encoding generator: 20000 legal words")
     print("boundary configs:", len(boundary_engine_cfgs()))

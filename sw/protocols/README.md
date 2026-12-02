@@ -48,8 +48,8 @@ for a decoder's channels, options and annotation classes.
 
 - **Do not edit** `sw/iss/`, `sw/asm/`, `docs/spec.md`, `docs/isa.md` or
   `docs/regmap.md`. They are the contract.
-- If a protocol cannot be written well, write down why in `GAPS.md` in this
-  directory: which primitive is missing, and the cycles per bit you needed.
+- If a protocol cannot be written well, write down why in `GAPS_<family>.md` in
+  this directory: which primitive is missing, and the cycles per bit you needed.
   Examples: an instruction would help, or a FIFO is too shallow. Those notes
   feed spec changes, and they are how the corpus tests the ISA before the RTL
   freezes.
@@ -60,32 +60,58 @@ for a decoder's channels, options and annotation classes.
     mode's level: set `idle` in the cfg.
   - The 2-flop input synchronizer and 1-clk peer reaction are already in the
     bench.
-- Keep the firmware within its bank: 64 instructions per engine (R3), 128 for
-  CAN (R32).
+- Keep the firmware within its bank: 64 instructions per engine (R3). CAN is
+  the exception: it runs as a whole-chip mode with all 4 banks (R32).
 
 ## Status
 
-| Protocol | Firmware | sigrok decoder | Test | Req |
-|---|---|---|---|---|
-| UART TX 115 200 | `uart_tx` | uart | `test_uart_tx_115200` | R15 |
-| UART RX 115 200 | `uart_rx` | uart | `test_uart_rx_115200` | R15 |
-| SPI controller, mode 0 | `spi_controller` | spi | `test_spi_controller_mode0` | R16 |
-| I2C controller (write, NACK) | `i2c_controller` | i2c | `test_i2c_controller_write_100k`, `test_i2c_controller_nack` | R18 |
+30 firmware programs, all passing on the reference model (`sw/iss`). They are
+not yet run on RTL: that comes with the R33 lockstep. "Words" is the
+assembled size; one IMEM bank holds 64 (R3). "Referee" is the sigrok decoder,
+or the peer model where sigrok has none. Each family's `GAPS_<family>.md`
+says what the ISA made hard, and [`docs/isa_review.md`](../../docs/isa_review.md)
+collects those findings in one list.
 
-## Backlog, by family
+| Family | Firmware | Words | Referee | Tests | Req |
+|---|---|---|---|---|---|
+| Serial | `uart_tx` | 13 | uart | `test_corpus.py`, `test_serial.py` (115 200 baud to 3 Mbaud) | R15 |
+| | `uart_rx`, `uart_rx_fe` | 13, 17 | uart | baud rates, mismatch, framing error | R15 |
+| | `spi_controller`, `spi_controller_modes` | 3, 13 | spi | mode 0; modes 0–3, loopback, 1 kHz | R16 |
+| | `spi_target` | 31 | spi | modes 0–3, R17 example | R17 |
+| | `i2c_controller`, `i2c_controller_rw` | 39, 53 | i2c | write, NACK, read, repeated START, clock stretching | R18 |
+| | `i2c_target` | 63 | i2c | read, wrong address, repeated START, stretching while TX empty | R19 |
+| Debug | `jtag_controller` | 8 | jtag | `test_debug.py`: reset + IDCODE, BYPASS, long scans | R28 |
+| | `swd_host` | 54 | swd | DPIDR read, WAIT, parity error, write/read back, lockout | R29 |
+| PS/2 | `ps2_device` | 64 | ps2 | `test_ps2.py`: spec example, bad parity, inhibit and retry | R30 |
+| | `ps2_host` | 49 | ps2 | spec examples, missing ACK, parity and framing errors | R31 |
+| Automotive | `can_node` (`bit.asm` + `frame.asm`) | 128 + 90 | can | `test_can.py`: R32 example at 125k–1M, ±0.5 % offset, frame kinds, errors; 80–90 % sample point at 1 Mbit/s is a strict xfail (outside R32); 2 engines, all 4 banks | R32 |
+| | `lin` | 35 | uart + lin | `test_can.py`: commander publish and read, ±1 % responder baud | — |
+| Lighting | `ws2812_tx` | 13 | rgb_led_ws281x | `test_lighting.py` | — |
+| | `dmx512_tx` | 28 | dmx512 | | — |
+| | `dali_tx` | 21 | dali | | — |
+| Sensors | `onewire_controller` | 31 | onewire_link | `test_sensors.py`: Read ROM, bad CRC | — |
+| | `wiegand_tx` | 30 | wiegand | Wiegand-26 | — |
+| | `microwire_controller` | 18 | microwire | 93C46 write and read | — |
+| | `sent_tx` | 44 | peer model (no sigrok decoder) | fast channel, 3 µs tick | — |
+| | `sdi12_sensor` | 61 | uart + peer model | address query, other address silent | — |
+| IR and media | `nec_ir_tx`, `nec_ir_tx_carrier` | 42, 59 | ir_nec | `test_media.py`: frame, repeat, timing, 38 kHz carrier | — |
+| | `nec_ir_rx` | 37 | ir_nec | frame, repeat, short-burst rejection | — |
+| | `rc5_tx` | 21 | ir_rc5 | two frames, timing | — |
+| | `i2s_tx` | 23 | i2s | 24-bit 48 kHz, 16-bit | — |
+| | `midi_out` | 17 | uart (31 250 baud) | notes, baud | — |
+| | `cec_initiator` | 37 | cec | ACKed frame, poll NACK, timing | — |
+| Record/replay | `sw/programs/record.asm`, `replay.asm` | | trace comparison | `sw/iss/test_iss.py` (P14 over random traces; `--p14` runs 1000) | R37 |
 
-The required ones come first. "Decoder" is the sigrok decoder to referee with.
+"—" in the Req column means a bonus protocol: not claimed (the spec's
+out-of-scope list covers protocols it does not name), and written before
+`rtl-freeze`, so it cannot count toward R34.
+
+Every test file also has "teeth" checks: each firmware was broken on purpose
+once and its test failed.
+
+## Backlog
 
 | Family | Protocols | Decoder | Notes |
 |---|---|---|---|
-| Serial | UART other baud rates up to 3 Mbaud, SPI modes 1–3 and target, I2C read, repeated START, clock stretching, I2C target | uart, spi, i2c | finishes R15–R19 |
-| Debug | JTAG controller, SWD host | jtag, swd | R28, R29 |
-| Input devices | PS/2 device and host | ps2 | R30, R31 |
-| Automotive | CAN 2.0A/B at 125k–1M, LIN | can, lin | R32 uses the R23 stuffing and R13 CRC-15 |
-| Lighting and show | WS2812, DMX512, DALI | rgb_led_ws281x, dmx512, dali | |
-| Sensors and buses | 1-Wire, Wiegand, Microwire; SENT, SDI-12 | onewire_link + onewire_network, wiegand, microwire; none for SENT or SDI-12 | SENT and SDI-12 have no sigrok decoder, so their peer model referees and the test says so |
-| IR and remotes | NEC IR, RC-5 | ir_nec, ir_rc5 | RC-5 is Manchester in software |
-| Audio and media | I2S or TDM transmit, MIDI, CEC | i2s, midi, cec | |
-| Industrial | Modbus RTU | modbus | CRC-16/MODBUS fits the R13 LSB rule |
-| Motor and misc | DShot, PWM/servo, quadrature decode, HD44780 | pwm, (own model) | where sigrok has no decoder, the peer model is the referee; say so |
+| Industrial, motor and misc | Modbus RTU, DShot, PWM/servo, quadrature decode, HD44780 | modbus, pwm, (own model) | **Held back until after the `rtl-freeze` tag:** these are the R34 candidates, the evidence that new protocols need no RTL change |
 | USB low-speed | packets at 1.5 Mbit/s with NRZI, stuffing, CRC-5/16 | usb_signalling, usb_packet | out of scope in the spec today: needs a spec change before it can be claimed |
