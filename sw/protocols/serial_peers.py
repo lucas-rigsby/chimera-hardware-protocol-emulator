@@ -94,11 +94,12 @@ class UartSink(Peer):
 
 # ---------------------------------------------------------------- SPI
 class SpiTargetModel(Peer):
-    """SPI target, any mode, any word size, CS-framed (active low), MSB first.
+    """SPI target, any mode, any word size, CS# framed (active low), MSB first.
 
     Samples MOSI on the sampling edge and drives MISO on the shift edge (and,
-    for CPHA = 0, as soon as CS falls). Reaction is the bench's 1 clk (20 ns,
-    the R16 device output delay). Words are counted from CS fall.
+    for CPHA = 0, as soon as CS# falls). Reaction is the bench's 1 clk (20 ns,
+    the R16 device output delay). MISO is released while CS# is high.
+    received: every word; frames: words grouped by CS# assertion.
     """
 
     def __init__(self, sck, mosi, miso, cs, cpol, cpha, bits, reply):
@@ -108,40 +109,38 @@ class SpiTargetModel(Peer):
         self.prev_sck, self.prev_cs = cpol, 1
         self.received: list[int] = []
         self.frames: list[list[int]] = []
-        self.out = 1
-        self._reset_word()
+        self.out, self.k, self.word = 1, -1, 0
+        self.shift = self.n = 0
 
-    def _reset_word(self):
-        self.shift, self.n = 0, 0
-        self.word = self.reply.pop(0) if self.reply else 0
-        self.k = self.bits - 1                 # next MISO bit index
-
-    def _drive_next(self):
-        self.out = (self.word >> self.k) & 1 if self.k >= 0 else 0
+    def _shift_out(self):
+        if self.k < 0:
+            self.word, self.k = (self.reply.pop(0) if self.reply else 0), self.bits - 1
+        self.out = (self.word >> self.k) & 1
         self.k -= 1
 
     def step(self, cycle, levels):
         sck, cs = bit(levels, self.sck), bit(levels, self.cs)
-        if self.prev_cs and not cs:                         # CS falls: new frame
+        if self.prev_cs and not cs:                         # CS# falls: new frame
             self.frames.append([])
-            self._reset_word()
+            # a word preloaded at the last trailing edge but never clocked is kept
+            if not (self.k == self.bits - 2 and self.n == 0):
+                self.k = -1
+            else:
+                self.k = self.bits - 1
+            self.shift, self.n = 0, 0
             if self.cpha == 0:
-                self._drive_next()
+                self._shift_out()
         elif not cs and sck != self.prev_sck:
             leading = sck != self.cpol
-            sample = leading if self.cpha == 0 else not leading
-            if sample:
+            if leading == (self.cpha == 0):                 # sampling edge
                 self.shift = (self.shift << 1) | bit(levels, self.mosi)
                 self.n += 1
                 if self.n == self.bits:
                     self.received.append(self.shift)
                     self.frames[-1].append(self.shift)
-                    self._reset_word()
-                    self.k = self.bits - 1
-                    self.pending_word = True
-            else:
-                if self.cpha == 1 or self.n > 0 or self.k < self.bits - 1:
-                    self._drive_next()
+                    self.shift = self.n = 0
+            else:                                           # shift edge
+                self._shift_out()
         self.prev_sck, self.prev_cs = sck, cs
         return {} if cs else {self.miso: self.out}
 
@@ -149,67 +148,58 @@ class SpiTargetModel(Peer):
 class SpiControllerModel(Peer):
     """SPI controller (push-pull SCK, MOSI, CS#) for testing an engine target.
 
-    Runs `frames` (each a list of words of `bits` bits), one CS assertion per
-    frame, at `sck_hz`. CS lead (CS fall to first edge) and lag are one half
-    period. Samples MISO on the sampling edge, from the pad level of the clk
-    before the edge, and records how long MISO had been stable at each
-    sampling edge (`miso_setup`, in clks) so a test can check R17's 20 ns.
+    frames: list of frames, each a list of `bits`-bit words sent MSB first under
+    one CS# assertion, at `sck_hz`. CS# lead (fall to first edge) and lag (last
+    edge to rise) are one SCK half period; frames are `gap_half` half periods
+    apart. MISO is sampled on the sampling edge from the pad level of the clk
+    before the edge. `miso_setup` records, for every sampling edge, how many
+    clks MISO had been stable at the pad, so a test can check R17's 20 ns.
     """
 
     def __init__(self, sck, mosi, miso, cs, cpol, cpha, bits, frames, sck_hz, start=100,
                  gap_half=4):
         self.sck, self.mosi, self.miso, self.cs = sck, mosi, miso, cs
-        self.cpol, self.cpha, self.bits = cpol, cpha, bits
+        self.bits = bits
         self.pins = (sck, mosi, cs)
-        self.half = CLK_HZ / sck_hz / 2
+        half = CLK_HZ / sck_hz / 2
+        ev = []                                   # (half-period time, cs, sck, mosi, sample)
+        h = 0
+        for words in frames:
+            bits_ = [(w >> k) & 1 for w in words for k in range(bits - 1, -1, -1)]
+            ev.append((h, 0, cpol, bits_[0] if cpha == 0 else None, False))
+            for i, b in enumerate(bits_):
+                lead, trail = h + 1 + 2 * i, h + 2 + 2 * i
+                nxt = bits_[i + 1] if i + 1 < len(bits_) else None
+                if cpha == 0:
+                    ev.append((lead, 0, 1 - cpol, None, True))
+                    ev.append((trail, 0, cpol, nxt, False))
+                else:
+                    ev.append((lead, 0, 1 - cpol, b, False))
+                    ev.append((trail, 0, cpol, None, True))
+            h += 2 * len(bits_) + 1
+            ev.append((h, 1, cpol, None, False))
+            h += gap_half
+        self.sched = [(start + round(t * half), cs_, sck_, mosi_, smp)
+                      for t, cs_, sck_, mosi_, smp in ev]
+        self.end = self.sched[-1][0]
+        self.state = dict(cs=1, sck=cpol, mosi=0)
+        self.idx = 0
         self.received: list[int] = []
         self.miso_setup: list[int] = []
         self._miso_prev, self._miso_since = None, 0
-        # Build the whole waveform as (time_in_half_periods, event) up front.
-        self.events = []                   # (clk, cs, sck, mosi, sample?)
-        h = 0.0
-        sched = []
-        for words in frames:
-            sched.append((h, 0, cpol, None, False))        # CS falls
-            h += 1
-            for w in words:
-                for k in range(bits - 1, -1, -1):
-                    b = (w >> k) & 1
-                    if cpha == 0:
-                        # data valid before the leading (sampling) edge
-                        sched.append((h - 1 if k == bits - 1 and w is words[0] else h - 0.5,
-                                      0, None, b, False))
-                        sched.append((h, 0, 1 - cpol, None, True))
-                        sched.append((h + 1, 0, cpol, None, False))
-                    else:
-                        sched.append((h, 0, 1 - cpol, b, False))
-                        sched.append((h + 1, 0, cpol, None, True))
-                    h += 2
-            sched.append((h, 1, cpol, None, False))        # CS rises
-            h += gap_half
-        self.sched = sorted(((start + round(t * self.half), i, cs_, sck_, mosi_, smp)
-                             for i, (t, cs_, sck_, mosi_, smp) in enumerate(sched)))
-        self.state = dict(cs=1, sck=cpol, mosi=0)
-        self.idx = 0
         self.shift = self.n = 0
-
-    def done(self, cycle):
-        return self.idx >= len(self.sched)
 
     def step(self, cycle, levels):
         m = bit(levels, self.miso)
         if m != self._miso_prev:
             self._miso_prev, self._miso_since = m, cycle - 1
         while self.idx < len(self.sched) and self.sched[self.idx][0] <= cycle:
-            _, _, cs_, sck_, mosi_, smp = self.sched[self.idx]
+            _, cs_, sck_, mosi_, smp = self.sched[self.idx]
             self.idx += 1
-            self.state["cs"] = cs_
-            if sck_ is not None:
-                self.state["sck"] = sck_
+            self.state["cs"], self.state["sck"] = cs_, sck_
             if mosi_ is not None:
                 self.state["mosi"] = mosi_
             if smp:
-                # the edge appears at the pad this clk; MISO as of the clk before
                 self.miso_setup.append(cycle - self._miso_since)
                 self.shift = (self.shift << 1) | m
                 self.n += 1

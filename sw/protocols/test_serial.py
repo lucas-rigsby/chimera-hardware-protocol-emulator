@@ -247,3 +247,231 @@ def test_i2c_target_stretches_while_tx_empty():
     assert len(long) == 2 and 8_000 < long[0][0] + long[0][1] < 8_100 \
         and 16_000 < long[1][0] + long[1][1] < 16_100, long
     assert ctl.stretched > 4_000
+
+
+# ================================================================ SPI target (R17)
+T_MOSI, T_SCK, T_CS, T_MISO = 4, 5, 6, 7
+
+
+def spi_target_bench(cpha, bits, replies):
+    prog = assemble(fw("spi_target"), defines={"CPHA": cpha})
+    return Bench(dict(program=prog,
+                      pins=dict(out_base=T_MISO, out_count=1, in_base=T_MOSI,
+                                side_base=T_MISO, jmp_pin=T_CS),
+                      shift=dict(autopush=True, out_right=False, in_right=False,
+                                 push_thresh=bits, pull_thresh=bits),
+                      patmask=(1 << T_SCK) | (1 << T_CS), own=[T_MISO],
+                      tx=[r << (32 - bits) for r in replies]))
+
+
+def spi_decode(cap, ch, cpol, cpha, bits, ann):
+    """sigrok's SPI words as ints (it prints hex without leading zeros)."""
+    return [int(t, 16) for t in texts(sigrok.decode(
+        cap, "spi", ch, {"cpol": cpol, "cpha": cpha, "wordsize": bits}, ann))]
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+@pytest.mark.parametrize("bits", [8, 16, 32])
+def test_spi_target_modes(mode, bits):
+    """R17: an external controller at 4 MHz runs three CS#-framed words in SPI
+    mode `mode`; the engine receives them in its RX FIFO and returns the words
+    preloaded in its TX FIFO. MISO is valid >= 20 ns (1 clk) before every
+    sampling edge at the pin, and MISO is released while CS# is high."""
+    cpol, cpha = mode >> 1, mode & 1
+    m = (1 << bits) - 1
+    mosi = [0x3C5AA5C3 & m, 0x81422418 & m, 0xF00FE11E & m]
+    miso = [0xA5C3963C & m, 0x7EE7DBBD & m, 0x0FF01EE1 & m]
+    ctl = SpiControllerModel(T_SCK, T_MOSI, T_MISO, T_CS, cpol, cpha, bits,
+                             [[w] for w in mosi], sck_hz=4_000_000)
+    b = spi_target_bench(cpha, bits, miso).add_peer(ctl)
+    b.idle[T_MISO] = 1                                   # weak pull-up on MISO
+    cap = b.run(ctl.end + 50, capture=[T_MOSI, T_SCK, T_CS, T_MISO])
+    ch = {"clk": T_SCK, "mosi": T_MOSI, "miso": T_MISO, "cs": T_CS}
+    assert spi_decode(cap, ch, cpol, cpha, bits, "mosi-data") == mosi
+    assert spi_decode(cap, ch, cpol, cpha, bits, "miso-data") == miso
+    assert cap.rx == mosi, [hex(w) for w in cap.rx]
+    assert ctl.received == miso, [hex(w) for w in ctl.received]
+    assert len(ctl.miso_setup) == 3 * bits and min(ctl.miso_setup) >= 1, min(ctl.miso_setup)
+    # released (pulled up) once CS# has been high for 8 clks (sync + reaction)
+    cs = cap.levels[T_CS]
+    assert all(cap.levels[T_MISO][c] == 1 for c in range(8, cap.cycles)
+               if all(cs[c - 8:c + 1]))
+    # and driven low somewhere while selected (it is not just the pull-up)
+    assert any(cap.levels[T_MISO][c] == 0 for c in range(cap.cycles) if not cs[c])
+    assert b.sys.oe_q >> T_MISO & 1 == 0                  # released after the last frame
+
+
+def test_spi_target_mode3_example():
+    """R17 example: controller in mode 3 sends 0x3C and receives the word
+    preloaded in the TX FIFO (0xD2), while 0x3C appears in the RX FIFO. A
+    second frame with nothing queued returns the 0xFF filler."""
+    ctl = SpiControllerModel(T_SCK, T_MOSI, T_MISO, T_CS, 1, 1, 8, [[0x3C], [0x99]],
+                             sck_hz=4_000_000)
+    b = spi_target_bench(1, 8, [0xD2]).add_peer(ctl)
+    cap = b.run(ctl.end + 50, capture=[T_MOSI, T_SCK, T_CS, T_MISO])
+    ch = {"clk": T_SCK, "mosi": T_MOSI, "miso": T_MISO, "cs": T_CS}
+    assert spi_decode(cap, ch, 1, 1, 8, "mosi-data") == [0x3C, 0x99]
+    assert spi_decode(cap, ch, 1, 1, 8, "miso-data") == [0xD2, 0xFF]
+    assert cap.rx == [0x3C, 0x99] and ctl.received == [0xD2, 0xFF]
+
+
+# ================================================================ UART (R15)
+BAUDS = [9600, 115_200, 1_000_000, 3_000_000]
+TX_PIN, RX_PIN = 8, 14
+
+
+def period(baud):
+    return CLK_HZ / baud
+
+
+@pytest.mark.parametrize("baud", BAUDS)
+def test_uart_tx_rates(baud):
+    """R15: `uart_tx` at 9600, 115200, 1M and 3M baud (PERIOD = 50e6/baud in
+    24.8 fixed point, error <= 0.5 %). sigrok and an independent 8N1 receiver
+    read the bytes, the TX FIFO drains, and every bit edge lands within 1 clk
+    of start + k * 50e6/baud."""
+    data = [0x55, 0x00, 0xA3] if baud > 9600 else [0x55, 0xA3]
+    sink = UartSink(TX_PIN, baud)
+    b = Bench(dict(source=fw("uart_tx"), period=period(baud),
+                   pins=dict(out_base=TX_PIN, out_count=1, set_base=TX_PIN, set_count=1),
+                   own=[TX_PIN], tx=data)).add_peer(sink)
+    cap = b.run(int(period(baud) * 11 * len(data)) + 400, capture=[TX_PIN])
+    got = texts(sigrok.decode(cap, "uart", {"rx": TX_PIN}, {"baudrate": baud}, "rx-data"))
+    assert [int(t, 16) for t in got] == data, got
+    assert sink.bytes == data and sink.framing_errors == 0
+    assert not b.tx and not b.sys.tx[0].q
+    lv = cap.levels[TX_PIN]
+    e = edges(lv, start=lv.index(1) + 1)          # after the line first goes idle high
+    starts = []
+    for c in e:                                    # a start bit: first fall after a stop bit
+        if lv[c] == 0 and (not starts or c > starts[-1] + 9.5 * period(baud)):
+            starts.append(c)
+    assert len(starts) == len(data)
+    for s0 in starts:
+        for c in e:
+            if s0 <= c <= s0 + 9.5 * period(baud):
+                k = round((c - s0) / period(baud))
+                assert abs(c - (s0 + k * period(baud))) <= 1, (s0, c, k)
+
+
+def uart_rx_bench(baud):
+    p = period(baud)
+    return Bench(dict(source=fw("uart_rx_fe"), period=p,
+                      pins=dict(in_base=RX_PIN, jmp_pin=RX_PIN),
+                      shift=dict(in_right=True, autopush=True, push_thresh=32),
+                      tx=[round(p / 2) - 2]))
+
+
+@pytest.mark.parametrize("baud", BAUDS)
+@pytest.mark.parametrize("skew", [-0.03, 0.0, 0.03])
+def test_uart_rx_rates_and_mismatch(baud, skew):
+    """R15: RX at 9600, 115200, 1M and 3M baud with the sender's baud rate off
+    by -3 %, 0 and +3 %, frames back to back. The engine's RX words, sigrok
+    (at the sender's true rate) and the sender all agree; no framing errors."""
+    data = [0x55, 0xC3, 0x0F] if baud > 9600 else [0x55, 0xC3]
+    true_baud = baud * (1 + skew)
+    src = UartFrames(RX_PIN, [(d, 1) for d in data], true_baud, start=300, gap_bits=0)
+    b = uart_rx_bench(baud).add_peer(src)
+    cap = b.run(300 + int(period(true_baud) * 10 * len(data)) + 400, capture=[RX_PIN])
+    got = texts(sigrok.decode(cap, "uart", {"rx": RX_PIN}, {"baudrate": round(true_baud)},
+                              "rx-data"))
+    assert [int(t, 16) for t in got] == data, got
+    assert cap.rx == data, [hex(w) for w in cap.rx]
+
+
+@pytest.mark.parametrize("baud", [115_200, 3_000_000])
+def test_uart_rx_framing_error(baud):
+    """R15: a frame whose stop bit is 0 is reported with bit 8 set; the frames
+    around it are clean. sigrok flags the same frame."""
+    frames = [(0x41, 1), (0x5A, 0), (0x42, 1)]
+    src = UartFrames(RX_PIN, frames, baud, start=300, gap_bits=1)
+    b = uart_rx_bench(baud).add_peer(src)
+    cap = b.run(300 + int(period(baud) * 11 * 3) + 400, capture=[RX_PIN])
+    assert cap.rx == [0x41, 0x100 | 0x5A, 0x42], [hex(w) for w in cap.rx]
+    warn = texts(sigrok.decode(cap, "uart", {"rx": RX_PIN}, {"baudrate": baud}, "rx-warnings"))
+    assert len(warn) == 1 and "frame" in warn[0].lower(), warn
+    data = texts(sigrok.decode(cap, "uart", {"rx": RX_PIN}, {"baudrate": baud}, "rx-data"))
+    assert [int(t, 16) for t in data] == [0x41, 0x5A, 0x42], data
+
+
+# ================================================================ SPI controller (R16)
+C_MOSI, C_SCK, C_MISO, C_CS = 0, 1, 2, 3
+
+
+def spi_ctrl_bench(mode, bits, words, clkdiv=1.0):
+    cpol, cpha = mode >> 1, mode & 1
+    a, b_ = (cpol, 1 - cpol) if cpha == 0 else (1 - cpol, cpol)
+    prog = assemble(fw("spi_controller_modes"), defines={"IDLE": cpol, "PH_A": a, "PH_B": b_})
+    b = Bench(dict(program=prog, clkdiv=clkdiv,
+                   pins=dict(out_base=C_MOSI, out_count=1, set_base=C_MOSI, set_count=4,
+                             in_base=C_MISO, side_base=C_SCK),
+                   shift=dict(autopush=True, out_right=False, in_right=False,
+                              push_thresh=bits, pull_thresh=bits),
+                   own=[C_MOSI, C_SCK, C_CS], tx=[w << (32 - bits) for w in words],
+                   idle={C_SCK: cpol}))
+    ec = ENG_BASE(0) + 1
+    b.host.wr(ec, b.host.rd(ec) | 1 << 27)            # STATUS_N = 1, STATUS_SEL = TX
+    return b
+
+
+def sck_half_periods(cap):
+    lv = cap.levels[C_SCK]
+    e = edges(lv, start=8)
+    return [b - a for a, b in zip(e, e[1:])]
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+@pytest.mark.parametrize("bits", [8, 16, 24, 32])
+def test_spi_controller_modes(mode, bits):
+    """R16: mode `mode`, N-bit words at 6.25 MHz (4-clk half periods). Two
+    words queued together share one CS# assertion; a third, pushed later by
+    the host, gets its own. sigrok (with CS#), the RX FIFO and the target
+    model agree on both directions."""
+    cpol, cpha = mode >> 1, mode & 1
+    m = (1 << bits) - 1
+    mosi = [0xA53C96E1 & m, 0x0FF01234 & m, 0x81C3E7FF & m]
+    miso = [0x5AC3E187 & m, 0xDEADBEEF & m, 0x13579BDF & m]
+    peer = SpiTargetModel(C_SCK, C_MOSI, C_MISO, C_CS, cpol, cpha, bits, miso)
+    b = spi_ctrl_bench(mode, bits, mosi[:2])
+    late = 40 + 2 * 8 * bits + 200
+    b.add_peer(HostFeeder(b, [(late, mosi[2] << (32 - bits))])).add_peer(peer)
+    cap = b.run(late + 8 * bits + 100, capture=[C_MOSI, C_SCK, C_MISO, C_CS])
+    ch = {"clk": C_SCK, "mosi": C_MOSI, "miso": C_MISO, "cs": C_CS}
+    assert spi_decode(cap, ch, cpol, cpha, bits, "mosi-data") == mosi
+    assert spi_decode(cap, ch, cpol, cpha, bits, "miso-data") == miso
+    assert cap.rx == miso, [hex(w) for w in cap.rx]
+    assert peer.frames == [mosi[:2], mosi[2:]], peer.frames
+    halves = sck_half_periods(cap)
+    in_word = [h for h in halves if h < 8]
+    assert set(in_word) == {4}, sorted(set(halves))     # 6.25 MHz SCK
+    assert cap.levels[C_SCK][-1] == cpol and cap.levels[C_CS][-1] == 1
+
+
+def test_spi_controller_loopback_example():
+    """R16 example: mode 0 at 6.25 MHz, TX 0xA5 with MISO looped to MOSI
+    returns 0xA5, and each SCK half period is 4 clks."""
+    class Loop:
+        pins = ()
+
+        def step(self, cycle, levels):
+            return {C_MISO: (levels >> C_MOSI) & 1}
+    b = spi_ctrl_bench(0, 8, [0xA5]).add_peer(Loop())
+    cap = b.run(200, capture=[C_MOSI, C_SCK, C_MISO, C_CS])
+    ch = {"clk": C_SCK, "mosi": C_MOSI, "miso": C_MISO, "cs": C_CS}
+    assert spi_decode(cap, ch, 0, 0, 8, "mosi-data") == [0xA5]
+    assert spi_decode(cap, ch, 0, 0, 8, "miso-data") == [0xA5]
+    assert cap.rx == [0xA5]
+    assert set(h for h in sck_half_periods(cap) if h < 8) == {4}
+
+
+def test_spi_controller_1khz():
+    """R16: the slowest claimed rate, SCK = 1 kHz (CLKDIV 6250): a mode 3 byte
+    exchange, every SCK half period exactly 25 000 clks."""
+    peer = SpiTargetModel(C_SCK, C_MOSI, C_MISO, C_CS, 1, 1, 8, [0x96])
+    b = spi_ctrl_bench(3, 8, [0x69], clkdiv=6250).add_peer(peer)
+    cap = b.run(8 * 50_000 + 8 * 6250 + 60_000, capture=[C_MOSI, C_SCK, C_MISO, C_CS])
+    ch = {"clk": C_SCK, "mosi": C_MOSI, "miso": C_MISO, "cs": C_CS}
+    assert spi_decode(cap, ch, 1, 1, 8, "mosi-data") == [0x69]
+    assert spi_decode(cap, ch, 1, 1, 8, "miso-data") == [0x96]
+    assert cap.rx == [0x96] and peer.received == [0x69]
+    assert set(sck_half_periods(cap)) == {25_000}
