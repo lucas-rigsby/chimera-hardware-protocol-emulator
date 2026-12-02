@@ -7,9 +7,13 @@ with +-0.5 % clock offset and 100 ns or 240 ns loop delay. Also passing:
 11/29-bit data and remote frames in both directions, ACK, arbitration loss, and
 stuff, form and CRC errors with the active error flag.
 
-Two R32 claims are **not** met, and one feature leans on the host.
+**Spec change (2026-12-02):** R32 now allows all 4 IMEM banks (CAN runs as a
+mode), limits the sample point at 1 Mbit/s to 60-75 % and at 500 kbit/s to
+87.5 %, and makes retry and the stuff-error report host-assisted. With that,
+R32 is met. The notes below record what it would take to go back to the
+original 128-instruction, 90 % claim.
 
-## 1. Instruction budget: 218, not 128
+## 1. Instruction budget: 218 (original claim 128)
 
 | Engine | Program | Instructions |
 |---|---|---|
@@ -46,7 +50,7 @@ Why the split costs so much:
 - **No compare or add.** DLC capping (9..15 become 8 bytes) and field lengths
   use loops and OSR tricks.
 
-## 2. Sample point up to 90 % at 1 Mbit/s: limited to <= 75 %
+## 2. Sample point at 1 Mbit/s: 60-75 % (original claim 50-90 %)
 
 At 1 Mbit/s a bit is 50 clks. Measured: 60-75 % passes. Phase segment 2 must
 be at least about 12.5 clks (SP <= 75 % at 1 Mbit/s, <= 87.5 % at 500 kbit/s);

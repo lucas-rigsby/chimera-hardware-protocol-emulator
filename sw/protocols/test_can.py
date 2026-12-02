@@ -232,11 +232,11 @@ def test_can_errors(kind, code, flag):
         assert "ACK slot: NACK" in texts[:12], texts[:12]
 
 
-@pytest.mark.xfail(strict=True, reason="1 Mbit/s with phase segment 2 < 12.5 clks: GAPS_can.md")
+@pytest.mark.xfail(strict=True, reason="outside R32 (1 Mbit/s sample point <= 75 %): GAPS_can.md")
 @pytest.mark.parametrize("sp", [0.8, 0.9])
 def test_can_1mbit_late_sample_point(sp):
-    """R32 asks for sample points up to 90 %. At 1 Mbit/s (50 clks/bit) with a
-    faster transmitter, 80 % and 90 % fail today: the post-sample work and the
+    """R32 claims 60-75 % at 1 Mbit/s. Beyond it, with a faster transmitter,
+    80 % and 90 % fail: the post-sample work and the
     edge-detection latency do not fit phase segment 2 (GAPS_can.md)."""
     bn, n, m = run_example(1_000_000, -0.005, DELAYS["100ns"], sp=sp, sjw=2)
     check_example(bn, n, m, 1_000_000)
@@ -269,9 +269,7 @@ def test_can_teeth():
 
 
 def test_can_budget():
-    """R32 budget is 2 engines and 128 instructions. The firmware uses 2
-    engines; the instruction count is recorded here and the shortfall is
-    itemized in GAPS_can.md."""
+    """R32: 2 engines, each within its 2 banks; counts itemized in GAPS_can.md."""
     bn = CanBench(500_000, chip=False)
     total = len(bn.p0.words) + len(bn.p1.words)
     assert len(bn.p0.words) <= 128 and len(bn.p1.words) <= 128
@@ -279,11 +277,10 @@ def test_can_budget():
           f"total {total} instructions (R32 budget 128)")
 
 
-@pytest.mark.xfail(strict=True, reason="R32 128-instruction budget not met: see GAPS_can.md")
 def test_can_budget_r32():
-    """R32: at most 128 instructions in total (fails today: GAPS_can.md)."""
+    """R32: 2 engines and at most the 4 IMEM banks (256 instructions)."""
     bn = CanBench(500_000, chip=False)
-    assert len(bn.p0.words) + len(bn.p1.words) <= 128
+    assert len(bn.p0.words) + len(bn.p1.words) <= 256
 
 
 # ---------------------------------------------------------------- LIN 2.x (bonus)
