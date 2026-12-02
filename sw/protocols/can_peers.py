@@ -362,9 +362,8 @@ def chip_timing(bitrate, sp=0.75, sjw=2):
     wb = min(ws, T - wsp)
     if T - wsp - wb < POST_SP:          # bit.asm reaches t2 ~POST_SP clks after the
         wb = T - wsp                     # sample: a shorter phase A cannot be timed
-    # Edge-to-instruction latency: 2-flop synchronizer + the instructions
-    # between the releasing WAIT and the MOV that re-arms D.
-    d = dict(WS=ws, WB=wb, WA=T - wsp - wb, WSE=max(ws - 5, 0), LAT=4)
+    # Edges are dated by the R35 match stamp, so no latency constants.
+    d = dict(WS=ws, WB=wb, WA=T - wsp - wb, WT2=T - wsp)
     assert ws <= wsp and all(0 <= v <= 255 for v in d.values()), d
     return T, wsp - ws, d
 
@@ -424,7 +423,10 @@ class CanBench:
         self.h = h = Host(s)
         T, xconst, defs = chip_timing(bitrate, sp, sjw)
         self.T = T
-        self.p0 = assemble(fw_bit or (here / "bit.asm").read_text(), defines=defs)
+        src0 = fw_bit or (here / "bit.asm").read_text()
+        first = assemble(src0, defines=dict(defs, T2E=0))       # labels, then the real pass
+        defs["T2E"] = first.labels["t2e" if defs["WA"] else "t2r"]
+        self.p0 = assemble(src0, defines=defs)
         self.p1 = assemble(fw_frame or (here / "frame.asm").read_text(), origin=128)
         h.wr(0x08, 0b01_01_00_00)                      # banks 0,1 -> E0; 2,3 -> E1
         h.load(0, self.p0, execctrl=1 << 16 | 1 << 27,  # JMP_PIN = RXD, STATUS = TX level < 1

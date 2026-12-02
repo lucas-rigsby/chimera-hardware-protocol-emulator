@@ -84,7 +84,7 @@ collects those findings in one list.
 | | `swd_host` | 54 | swd | DPIDR read, WAIT, parity error, write/read back, lockout | R29 |
 | PS/2 | `ps2_device` | 64 | ps2 | `test_ps2.py`: spec example, bad parity, inhibit and retry | R30 |
 | | `ps2_host` | 49 | ps2 | spec examples, missing ACK, parity and framing errors | R31 |
-| Automotive | `can_node` (`bit.asm` + `frame.asm`) | 128 + 90 | can | `test_can.py`: R32 example at 125k–1M, ±0.5 % offset, frame kinds, errors; 80–90 % sample point at 1 Mbit/s is a strict xfail (outside R32); 2 engines, all 4 banks | R32 |
+| Automotive | `can_node` (`bit.asm` + `frame.asm`) | 127 + 89 | can | `test_can.py`: R32 example at 125k–1M, ±0.5 % offset, sample point 50–90 % (60–85 % at 1 Mbit/s, via the R35 match stamp), frame kinds, errors; 90 % at 1 Mbit/s is a strict xfail (outside R32); 2 engines, all 4 banks | R32 |
 | | `lin` | 35 | uart + lin | `test_can.py`: commander publish and read, ±1 % responder baud | — |
 | Lighting | `ws2812_tx` | 13 | rgb_led_ws281x | `test_lighting.py` | — |
 | | `dmx512_tx` | 28 | dmx512 | | — |

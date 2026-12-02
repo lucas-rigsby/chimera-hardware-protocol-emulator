@@ -192,7 +192,7 @@ def check_encoding(w: int) -> None:
             assert i.f(18, 18) == 0, "R7: ifnotempty is for PUSH only"
             assert i.f(17, 17) == 0, "R7: iffull and ifnotempty together"
     elif i.op == 5:
-        assert i.f(18, 15) <= 11 and i.f(14, 13) <= 2 and i.f(12, 9) <= 9, \
+        assert i.f(18, 15) <= 11 and i.f(14, 13) <= 2 and i.f(12, 9) <= 10, \
             "R7: reserved MOV dest/op/src"
     elif i.op == 6:
         assert i.f(18, 17) <= 2, "R7: reserved IRQ mode"
@@ -253,6 +253,8 @@ class Engine:
     pacc: int = 0                # R12 PERIOD fraction accumulator
     stamp: int = 0               # R35
     snap: int = 0                # R35
+    mstamp: int = 0              # R35: CYCLE when the pattern last started to match
+    mprev: bool = False          # R35: pattern matched in the previous enabled cycle
     dptr: int = 0                # R36
     dend: bool = False           # R36
     dmem_fresh: bool = False     # R36: DPTR written / DMEM pushed this cycle
@@ -419,7 +421,7 @@ class System:
             en, c = self.eng[e], self.eng[e].cfg
             return {0: c.clkdiv, 1: c.execctrl, 2: c.shiftctrl, 3: c.pinctrl, 4: en.pc,
                     6: c.crccfg, 7: c.crcpoly, 8: en.crc, 9: c.stuffctrl, 10: c.patmask,
-                    11: c.patval, 12: c.period, 13: en.dptr}.get(k, 0)
+                    11: c.patval, 12: c.period, 13: en.dptr, 14: en.mstamp}.get(k, 0)
         if 0x50 <= a < 0x70:
             e, k = (a - 0x50) >> 3, (a - 0x50) & 7
             en = self.eng[e]
@@ -626,6 +628,11 @@ class System:
         slot = self._slot(en)
         host_issue = not old.enabled and (old.step_pending or (old.exec_pending and old.exec_from_host))
         en.dmem_fresh = False            # R36: only events of this cycle count next cycle
+        if old.enabled:                  # R35 match stamp: rising edge of the pattern match
+            m = (gpio & old.cfg.patmask) == old.cfg.patval
+            if m and not old.mprev:
+                en.mstamp = self.cycle
+            en.mprev = m
         if (slot or host_issue) and fetch_ok:
             if host_issue:
                 en.step_pending = False
@@ -890,7 +897,9 @@ class System:
             elif src == 8:
                 v = cyc                                              # R35 time
             elif src == 9:
-                v = read_delta()                                     # R35 delta
+                v = read_delta()
+            elif src == 10:
+                v = (cyc - old.mstamp) & M32                         # R35 since                                     # R35 delta
             else:
                 v = {0: _rot32(gpio, in_base), 1: old.x, 2: old.y, 3: 0, 5: old.isr,
                      6: old.osr, 7: old.crc}[src]
@@ -1393,6 +1402,22 @@ def ex_r35_delta():
     return [w for w in s.rx[0].q][1]
 
 
+def ex_r35_since():
+    """R35: PATMASK/PATVAL select GPIO3 = 1. GPIO3 rises at pad cycle 1000; the
+    engine reads `mov x, since` 40 clks after it noticed, and CYCLE - X still
+    dates the edge exactly: 1000 + 2 (synchronizer)."""
+    s, h, _ = _sys_with("w: jmp pin, d\n jmp w\nd: nop [31]\n nop [8]\n mov x, since\n mov y, time\n"
+                        "e: jmp e", execctrl=3 << 16)
+    h.wr(ENG_BASE(0) + 10, 1 << 3)
+    h.wr(ENG_BASE(0) + 11, 1 << 3)
+    h.wr(0x00, 1)
+    t0 = s.cycle
+    while s.cycle < t0 + 1200:
+        s.step(uio_in=(1 << 3) if s.cycle - t0 >= 1000 else 0)
+    e = s.eng[0]
+    return (e.y - 1 - e.x) - t0          # edge cycle; `mov y, time` runs 1 clk after `mov x, since`
+
+
 def ex_r36_dmem():
     """R36: host writes 0x1234 to DMEM[5]; engine 0 (DPTR=5, DMEM_PULL) runs
     `pull` -> OSR = 0x1234, DPTR = 6."""
@@ -1534,6 +1559,7 @@ DIRECTED = [
     (ex_r12_timer, 503, "R12 deadline example: 503 clks"),
     (ex_r12_period, 434027, "R12 drift-free PERIOD: 1000 periods = 434 027 clks"),
     (ex_r35_delta, 450, "R35 delta timestamp example"),
+    (ex_r35_since, 1002, "R35 pattern-match stamp dates an edge seen while busy"),
     (ex_r36_dmem, (0x1234, 6), "R36 DMEM pull example"),
     (ex_r37_record_replay, (True, 0), "R37 record and replay, exact in simulation"),
     (ex_r13_crc_engine, 0xCBF43926, "R13 CRC-32 check value through an engine"),

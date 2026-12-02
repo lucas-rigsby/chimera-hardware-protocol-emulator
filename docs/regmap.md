@@ -42,7 +42,8 @@ Owner code: 0 = none, 1–4 = engine 0–3. Codes 5–7 also mean none.
 | 11 | PATVAL | [31:0] | 0 |
 | 12 | PERIOD | [7:0] FRAC; [31:8] INT (R12, `wait deadline+`) | 0 |
 | 13 | DPTR | [9:0]; a write clears DEND (R36) | 0 |
-| 14–15 | reserved | — | 0 |
+| 14 | MSTAMP | [31:0] RO: CYCLE when the pattern match last began (R35, isa.md §7); writes ignored | 0 |
+| 15 | reserved | — | 0 |
 
 ## Engine e debug, read-only (base 0x50 + 8e)
 

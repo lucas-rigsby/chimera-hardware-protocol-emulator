@@ -11,8 +11,11 @@
 ;   WS  SJW * tq                  edge window after the bit start
 ;   WA  T - WSP - WB              sample point -> start of the early-edge window
 ;   WB  min(SJW*tq, T - WSP)      early-edge window before the next bit start
-;   WSE WS - 5, LAT 4             edge-detection latency compensation (2-flop
-;                                 synchronizer plus instructions to the re-arm)
+;   WT2 T - WSP                   sample point -> next bit start
+;   T2E t2e, or t2r when WA = 0   (an address: the host assembles twice)
+; Resync and hard sync use the R35 match stamp (`mov deadline, ~since`): the
+; pattern above latches the exact cycle of the edge, so a late reaction costs
+; no phase error.
 ;
 ; Hardware use: R23 stuffing (N=5, identical) on `out pins,1` and `in pins,1`;
 ; R13 CRC-15 (MSB, 0x4599) fed by IN; R12 deadlines; R24 pattern wait with
@@ -54,9 +57,7 @@ idle:
     mov y, status            ; 0 when a TX frame is queued
     jmp !y, txst
     jmp pin, idle
-rxst:                        ; hard sync on SOF
-    set y, LAT
-    mov deadline, ~y
+rxst:                        ; hard sync on SOF (fs dates the edge)
     mov osr, ~null           ; receiver: drive recessive
     set stuff, 6             ; RX destuff on, TX stuff off, counters cleared
     jmp fs
@@ -75,7 +76,8 @@ fs:
     irq set FRM              ; engine 1: a frame starts
     mov crc, null
     jmp pin, txgo            ; TX with the bus still idle: SOF now
-                             ; RX, or another node's SOF came first: keep D
+    mov deadline, ~since     ; RX, or another node's SOF came first: hard sync
+                             ; on that edge, dated by the R35 match stamp
 bsU:                         ; bit start, no resync this bit
     wait 1 deadline
     out pins, 1
@@ -85,11 +87,22 @@ bsU1:
 bsx:
     mov deadline+, x         ; D = sample point
     jmp stufferr, serr       ; (from the previous sample)
-sp:
+spP:
+    wait 1 irq GO, timeout   ; command from engine 1 (consumed), else wait for the
+    jmp timeout, sp          ; sample point: engine 1 raises GO within ~8 clks of
+                             ; the previous sample, before this poll
+goh:
+    wait 0 irq ERR, timeout
+    jmp timeout, errf        ; error: flag from this bit on
     wait 1 deadline
+    in pins, 1
+    wait 1 irq FRM, timeout  ; consumes FRM when set
+    jmp timeout, stoff
+    irq clear OWN            ; frame done (this was EOF bit 7)
+    set y, 3                 ; intermission: SOF from the 3rd bit on
+    jmp ewl
+sp:
     in pins, 1               ; sample, destuff, CRC, push accepted bit to engine 1
-    wait 0 irq GO, timeout   ; D is reached: a poll, TIMEOUT = 1 when GO is set
-    jmp timeout, goh
     jmp pattern, patt
 pret:
     jmp !osre, t2
@@ -107,29 +120,31 @@ txr:
 txpl:
     pull
 t2:                          ; phase segment 2: watch for an early edge
+    jmp pin, T2E             ; recessive bit: t2e, or t2r when the window is all of seg 2
+    set y, WT2               ; dominant bit: no recessive-to-dominant edge
+    mov deadline+, y
+    jmp bsU
+t2e:
     set y, WA
     mov deadline+, y         ; D = start of the SJW window before the next bit
-    jmp pin, t2e             ; dominant bit: no recessive-to-dominant edge
-t2b:
+    wait 0 pin 0, timeout    ; edge before the window (phase error < -SJW)?
+    jmp timeout, t2r
+    jmp bsU                  ; shorten phase segment 2 by SJW: start at D
+t2r:
     set y, WB
     mov deadline+, y         ; D = nominal next bit start
     jmp pin, t2w
-    jmp bsU
-t2e:
-    wait 0 pin 0, timeout    ; edge before the window (phase error < -SJW)?
-    jmp timeout, t2b
-    jmp bsU                  ; shorten phase segment 2 by SJW: start at D
+t2x:
+    mov deadline, ~since     ; resync: the next bit started at the edge (R35 stamp),
+    jmp bsU                  ; even if we saw it late
 t2w:
     wait 0 pin 0, timeout
     jmp timeout, bsA
-    set y, LAT
-    mov deadline, ~y         ; resync: the next bit started LAT+1 clks ago
-    jmp bsU
+    jmp t2x
 txgo:                        ; our SOF: hard sync on it as seen at RXD, like
     out pins, 1              ; every other node (loop delay included)
     wait 0 pin 0
-    set y, LAT
-    mov deadline, ~y
+    mov deadline, ~null      ; D = when RXD went dominant (+2 clk synchronizer)
     jmp bsU1
 bsA:                         ; bit start after a recessive bit: watch for a late edge
     wait 1 deadline
@@ -138,25 +153,15 @@ bsA:                         ; bit start after a recessive bit: watch for a late
     mov deadline+, y         ; D = bit start + SJW window
     wait 1 pattern, timeout  ; someone else's dominant edge, while we are recessive?
     jmp timeout, late
-    set y, WSE
-    mov deadline, y          ; phase error <= SJW: the bit started at the edge
-    jmp bsx
+    mov deadline, ~since     ; phase error <= SJW: the bit started at the edge
+    jmp bsU1
 late:
     mov deadline+, x         ; D = sample point
     wait 1 pattern, timeout  ; a later edge (phase error > SJW)?
-    jmp timeout, sp
+    jmp timeout, spP
     mov deadline+, y         ; lengthen phase segment 1 by SJW
-    jmp sp
+    jmp spP
 
-goh:                         ; command from engine 1
-    irq clear GO
-    wait 0 irq ERR, timeout
-    jmp timeout, errf
-    wait 1 irq FRM, timeout  ; consumes FRM when set
-    jmp timeout, stoff
-    irq clear OWN            ; frame done
-    set y, 3                 ; intermission: SOF from the 3rd bit on
-    jmp ewl
 stoff:
     mov y, crc               ; stuffing off after the CRC delimiter
     jmp !y, rearm            ; CRC unchanged: that was a stuff bit, wait one more

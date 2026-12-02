@@ -33,7 +33,7 @@ MOV_DEST = {"pins": 0, "x": 1, "y": 2, "pindirs": 3, "exec": 4, "pc": 5, "isr": 
             "crc": 8, "deadline": 9, "deadline+": 10, "dptr": 11}
 MOV_OP = {"": 0, "~": 1, "!": 1, "::": 2}
 MOV_SRC = {"pins": 0, "x": 1, "y": 2, "null": 3, "status": 4, "isr": 5, "osr": 6, "crc": 7,
-           "time": 8, "delta": 9}
+           "time": 8, "delta": 9, "since": 10}
 IRQ_MODE = {"set": 0, "clear": 1, "wait": 2}
 SET_DEST = {"pins": 0, "x": 1, "y": 2, "pindirs": 3, "stuff": 4}
 

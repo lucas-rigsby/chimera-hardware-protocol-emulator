@@ -184,10 +184,12 @@ def test_can_rx_frame_kinds(frame):
 
 @pytest.mark.parametrize("rate,sp,sjw", [
     (125_000, 0.5, 1), (125_000, 0.9, 4), (250_000, 0.875, 3),
-    (500_000, 0.6, 4), (500_000, 0.875, 2), (1_000_000, 0.6, 1), (1_000_000, 0.75, 4),
+    (500_000, 0.6, 4), (500_000, 0.9, 2), (1_000_000, 0.6, 1), (1_000_000, 0.75, 4),
+    (1_000_000, 0.85, 1), (1_000_000, 0.85, 4),
 ])
 def test_can_bit_timing_config(rate, sp, sjw):
-    """R32: configurable sample point (50-90 %) and SJW (1-4 tq): the example
+    """R32: configurable sample point (50-90 %, 60-85 % at 1 Mbit/s) and SJW
+    (1-4 tq), with resync timed by the R35 match stamp: the example
     passes with the chip set to these values (reference nodes stay at 75 %,
     SJW 2, +-0.5 %, 240 ns loop delay)."""
     bn, n, m = run_example(rate, -0.005, DELAYS["240ns"], sp=sp, sjw=sjw)
@@ -232,11 +234,11 @@ def test_can_errors(kind, code, flag):
         assert "ACK slot: NACK" in texts[:12], texts[:12]
 
 
-@pytest.mark.xfail(strict=True, reason="outside R32 (1 Mbit/s sample point <= 75 %): GAPS_can.md")
-@pytest.mark.parametrize("sp", [0.8, 0.9])
+@pytest.mark.xfail(strict=True, reason="outside R32 (1 Mbit/s sample point <= 85 %): GAPS_can.md")
+@pytest.mark.parametrize("sp", [0.9])
 def test_can_1mbit_late_sample_point(sp):
-    """R32 claims 60-75 % at 1 Mbit/s. Beyond it, with a faster transmitter,
-    80 % and 90 % fail: the post-sample work and the
+    """R32 claims 60-85 % at 1 Mbit/s. At 90 % phase segment 2 is 5 clks
+    (100 ns), less than the loop delay; with a faster transmitter it fails: the post-sample work and the
     edge-detection latency do not fit phase segment 2 (GAPS_can.md)."""
     bn, n, m = run_example(1_000_000, -0.005, DELAYS["100ns"], sp=sp, sjw=2)
     check_example(bn, n, m, 1_000_000)
