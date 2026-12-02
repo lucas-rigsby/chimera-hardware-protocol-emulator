@@ -79,7 +79,7 @@ cycle, even while stalled or disabled, so `instr` is always fresh.
 
 | Stage | Computed in cycle k | Registers at edge k+1 | Est. depth |
 |-------|---------------------|------------------------|-----------|
-| F/E (fetch loop) | SRAM read (5.05 ns) → bank select (pc[7:6]) → field select → condition (X≠Y, X==0, PIN, PATTERN, TIMEOUT, STUFFERR, !OSRE) → stall resolve → next_pc mux (pc+1, wrap, jmp target, OUT/MOV PC, host write, RESTART) → fetch_addr | pc, delay_cnt, state | 5.05 ns + ~21 levels ≈ 12.3 ns incl. setup |
+| F/E (fetch loop) | SRAM read (5.05 ns) → bank select (pc[7:6]) → field select → condition (X≠Y, X==0, PIN, !PIN, PATTERN, TIMEOUT, STUFFERR, STUFFED, !OSRE) → stall resolve → next_pc mux (pc+1, wrap, jmp target, OUT/MOV PC, host write, RESTART) → fetch_addr | pc, delay_cnt, state | 5.05 ns + ~21 levels ≈ 12.3 ns incl. setup |
 | F/E (datapath) | src mux → 32-bit barrel shift (IN/OUT n = 1–32) → ISR/OSR/X/Y/D next; CRC ≤ 8 steps (R13); DMEM write data = pushed ISR → SRAM A_DIN | X, Y, ISR, OSR, shift counts, T, CRCVAL | ≈ 10.8 ns; CRC path ≈ 14.5 ns |
 | F/E (pins) | OUT/SET/MOV/side-set → pin window rotate and mask → per-engine pin_next/oe_next → owner mux | engine pin state **and** top-level output flops | ≈ 10.8 ns |
 

@@ -4,7 +4,7 @@
     "title": "UART TX, 115 200 baud, drift-free (R12, R15)",
     "blurb": "Each bit edge lands on a deadline that advances by PERIOD = 434 + 7/256 clks, so bit widths are 434 or 435 clks and never drift. Measure a bit with two clicks.",
     "cfg": {
-      "source": "; UART TX, 8N1, LSB first, on GPIO8 (uo_out[2]).\n; PERIOD = 434 + 7/256 clks per bit at 50 MHz = 115 200 baud.\n.timing start, stop, 3906, 3907   ; start bit to stop bit = 9 periods\n    set pins, 1              ; idle high\n    set y, 2                 ; arm 2 clks ahead, so the first wait lands exactly on D\n.wrap_target\n    pull                     ; next byte from the host\n    mov deadline, y          ; D = now + 2\n    set x, 7\n    wait 1 deadline+         ; releases exactly at D; D += PERIOD\nstart:\n    set pins, 0              ; start bit\nbit:\n    wait 1 deadline+         ; end of the previous bit, to the clk\n    out pins, 1              ; data bit\n    jmp x--, bit\n    wait 1 deadline+\nstop:\n    set pins, 1              ; stop bit\n    wait 1 deadline+         ; hold the stop bit for one period\n.wrap\n",
+      "source": "; UART TX, 8N1, LSB first, on GPIO8 (uo_out[2]).\n; PERIOD = 434 + 7/256 clks per bit at 50 MHz = 115 200 baud.\n.timing start, stop, 3906, 3907   ; start bit to stop bit = 9 periods\n    set pins, 1              ; idle high\n    set y, 1                 ; arm 2 clks ahead (v4: D = now + 1 + y), so the first wait lands exactly on D\n.wrap_target\n    pull                     ; next byte from the host\n    mov deadline, y          ; D = now + 1 + 1\n    set x, 7\n    wait 1 deadline+         ; releases exactly at D; D += PERIOD\nstart:\n    set pins, 0              ; start bit\nbit:\n    wait 1 deadline+         ; end of the previous bit, to the clk\n    out pins, 1              ; data bit\n    jmp x--, bit\n    wait 1 deadline+\nstop:\n    set pins, 1              ; stop bit\n    wait 1 deadline+         ; hold the stop bit for one period\n.wrap\n",
       "period": 434.02734375,
       "pins": {
         "out_base": 8,
@@ -99,9 +99,9 @@
   {
     "id": "uart_rx",
     "title": "UART RX at 115 200 baud (R15)",
-    "blurb": "Finds the start edge, then samples every bit at its centre on drift-free deadlines (R12). Received bytes appear in the RX FIFO panel: 0x48 'H' and 0x69 'i'.",
+    "blurb": "Finds the start edge, then samples every bit at its center on drift-free deadlines (R12). Received bytes appear in the RX FIFO panel: 0x48 'H' and 0x69 'i'.",
     "cfg": {
-      "source": "; UART RX, 8N1, LSB first, from GPIO14 (ui_in[3]).\n; Samples each bit at its centre using deadlines (R12): no drift across the frame.\n    pull                     ; host sends half a bit period (217 clks)\n    mov y, osr\n.wrap_target\n    wait 0 gpio 14           ; falling edge of the start bit\n    mov deadline, null       ; D = now\n    mov deadline+, y         ; D = centre of the start bit\n    set x, 7\n    wait 1 deadline+         ; at the start-bit centre; D += PERIOD\nbit:\n    wait 1 deadline+         ; centre of the next data bit\n    in pins, 1\n    jmp x--, bit\n    in null, 24              ; right-align the byte\n    push\n    wait 1 gpio 14           ; stop bit (line high)\n.wrap\n",
+      "source": "; UART RX, 8N1, LSB first, from GPIO14 (ui_in[3]).\n; Samples each bit at its center using deadlines (R12): no drift across the frame.\n    pull                     ; host sends half a bit period (217 clks)\n    mov y, osr\n.wrap_target\n    wait 0 gpio 14           ; falling edge of the start bit\n    mov deadline, null       ; D = now + 1 (v4)\n    mov deadline+, y         ; D = center of the start bit\n    set x, 7\n    wait 1 deadline+         ; at the start-bit center; D += PERIOD\nbit:\n    wait 1 deadline+         ; center of the next data bit\n    in pins, 1\n    jmp x--, bit\n    in null, 24              ; right-align the byte\n    push\n    wait 1 gpio 14           ; stop bit (line high)\n.wrap\n",
       "period": 434.02734375,
       "pins": {
         "in_base": 14

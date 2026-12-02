@@ -34,7 +34,7 @@ tail:
     jmp !osre, bit  side 0 [21]     ; low 22 (+1 for the out) ; bits left in this LED
     jmp y--, bit    side 0          ; next LED
 reset:
-    mov deadline, null side 0       ; D = now
+    mov deadline, null side 0       ; D = now + 1 (v4)
     wait 1 deadline+   side 0       ; D = now + PERIOD
     wait 1 deadline    side 0       ; hold low for the reset (latch)
 .wrap

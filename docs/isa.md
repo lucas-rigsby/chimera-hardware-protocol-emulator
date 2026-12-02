@@ -1,5 +1,10 @@
 # protocol_emulator — instruction set (encoding and exact semantics)
 
+Version 4 (2026-12-02). Changes from v3, from the protocol corpus findings in
+`docs/isa_review.md`: `deadline` arms at CYCLE + 1 + data; JMP conditions
+`stuffed` and `!pin`; `push ifnotempty`; a 16-bit SET immediate for `x` and
+`y`.
+
 This file is part of `docs/spec.md` by reference (R8). It fixes the encoding
 and the cycle-exact behavior that the reference model (`sw/iss`, R33), the
 assembler (`sw/asm`) and the RTL must all follow. Any edit needs the same
@@ -31,14 +36,14 @@ Bit counts n = 1–32 are encoded in 5 bits, with 0 meaning 32.
 
 | Op | Bits | Meaning |
 |----|------|---------|
-| JMP | 18:15 cond, 7:0 addr | cond: 0 always, 1 `!x` (X=0), 2 `x--` (taken if X≠0; X−1 always), 3 `!y`, 4 `y--`, 5 `x!=y`, 6 `pin` (GPIO[EXECCTRL.JMP_PIN] = 1), 7 `!osre` (OSR count < pull threshold), 8 `pattern` (R24), 9 `timeout` (TIMEOUT = 1), 10 `stufferr` (STUFFERR = 1), 11 `dend` (DEND = 1, R36); 12–15 reserved |
+| JMP | 18:15 cond, 7:0 addr | cond: 0 always, 1 `!x` (X=0), 2 `x--` (taken if X≠0; X−1 always), 3 `!y`, 4 `y--`, 5 `x!=y`, 6 `pin` (GPIO[EXECCTRL.JMP_PIN] = 1), 7 `!osre` (OSR count < pull threshold), 8 `pattern` (R24), 9 `timeout` (TIMEOUT = 1), 10 `stufferr` (STUFFERR = 1), 11 `dend` (DEND = 1, R36), 12 `stuffed` (STUFFED = 1, §8), 13 `!pin` (GPIO[EXECCTRL.JMP_PIN] = 0); 14–15 reserved |
 | WAIT | 18 pol, 17:15 src, 14 timeout, 4:0 idx | src: 0 `gpio` (absolute index idx), 1 `pin` (IN_BASE + idx mod 32), 2 `irq` (flag idx[2:0]), 3 `deadline` (D reached), 4 `pattern`, 5 `deadline+` (D reached, then D += PERIOD), 6 `change` (R35); 7 reserved. Sources 3–6 need pol = 1. Sources 3 and 5 cannot take the timeout bit. Waits until the selected value equals pol. For `irq` with pol = 1, a match also clears the flag. |
 | IN | 18:16 src, 4:0 n | src: 0 `pins` (IN_BASE upward), 1 `x`, 2 `y`, 3 `null` (zeros), 4 `isr`, 5 `osr`, 6 `time` (CYCLE), 7 `delta` (CYCLE − STAMP, then STAMP := CYCLE) |
 | OUT | 18:15 dest, 4:0 n | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `pindirs`, 5 `pc`, 6 `isr`, 7 `deadline` (D := CYCLE + data), 8 `deadline+` (D := D + data), 9 `dptr`; 10–15 reserved |
-| PUSH/PULL | 18 dir (0 push, 1 pull), 17 if (iffull / ifempty), 16 block | |
+| PUSH/PULL | 18 dir (0 push, 1 pull), 17 if (iffull / ifempty), 16 block, 15 nonempty (push only: `ifnotempty`) | Bit 15 must be 0 on a PULL, and cannot be set together with bit 17 (R7). |
 | MOV | 18:15 dest, 14:13 op, 12:9 src | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `pindirs`, 4 `exec`, 5 `pc`, 6 `isr`, 7 `osr`, 8 `crc`, 9 `deadline`, 10 `deadline+`, 11 `dptr`; 12–15 reserved. op: 0 none, 1 `~` invert, 2 `::` bit-reverse; 3 reserved. src: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `status`, 5 `isr`, 6 `osr`, 7 `crc`, 8 `time`, 9 `delta`; 10–15 reserved |
 | IRQ | 18:17 mode, 2:0 idx | mode: 0 `set`, 1 `clear`, 2 `wait` (set, then stall until the flag is clear); 3 reserved |
-| SET | 18:16 dest, 7:0 data | dest: 0 `pins` (SET_BASE, SET_COUNT ≤ 8), 1 `x`, 2 `y` (zero-extended), 3 `pindirs`, 4 `stuff` (bit 0 TX enable, bit 1 RX enable, bit 2 clear counters and STUFFERR); 5–7 reserved |
+| SET | 18:16 dest, 15:0 data | dest: 0 `pins` (SET_BASE, SET_COUNT ≤ 8), 1 `x`, 2 `y` (16-bit data, zero-extended), 3 `pindirs`, 4 `stuff` (bit 0 TX enable, bit 1 RX enable, bit 2 clear counters, STUFFERR and STUFFED); 5–7 reserved. Data bits 15:8 must be 0 except for `x` and `y` (R7). |
 
 Reserved encodings are an R7 case: the assembler rejects them and the ISS
 asserts on them.
@@ -153,10 +158,15 @@ An engine whose next pc lies in a bank not mapped to it is an R7 case.
     data[i] and 0 for i ≥ n.
   - `isr` sets ISR := data and isr_count := n.
   - `pc` sets pc := data[7:0].
-  - `deadline` sets D := CYCLE + data; `deadline+` sets D := D + data.
+  - `deadline` sets D := CYCLE + 1 + data, so data counts clks from the
+    cycle the next instruction can issue: `mov deadline, null` followed by
+    `wait 1 deadline+` gives a first interval of exactly PERIOD.
+    `deadline+` sets D := D + data.
   - `dptr` sets DPTR := data[9:0] and clears DEND.
 - **PUSH:**
   - `iffull` does nothing unless isr_count ≥ PUSH_THRESH.
+  - `ifnotempty` does nothing if isr_count = 0, so a partial word is pushed
+    and an empty ISR is not.
   - Otherwise it enqueues ISR, then ISR := 0 and count := 0.
   - Non-blocking on full drops the word, sets RXOVF, and still clears ISR.
 - **PULL:**
@@ -220,9 +230,16 @@ symmetric:
 - The run then restarts as in TX.
 - A discarded bit does not touch ISR, its count, autopush or CRC.
 
+**STUFFED** (`jmp stuffed`). Each completed `out pins, 1` with TX enabled
+sets STUFFED := 1 if it drove a stuff bit, else 0. Each completed
+`in pins, 1` with RX enabled sets STUFFED := 1 if it discarded the bit, else
+0. No other instruction changes it, except `set stuff` with bit 2, which
+clears it. A protocol that counts data bits (CAN fields) can then do it on
+one engine.
+
 N must be 2–8 in mode identical and 1–8 in mode ones (R23, R7).
 
-`set stuff, 4` (bit 2) clears tx_run, rx_run and STUFFERR. After a clear, the
+`set stuff, 4` (bit 2) clears tx_run, rx_run, STUFFERR and STUFFED. After a clear, the
 next bit starts a run of 1.
 
 ## 9. Assembler syntax (summary)
@@ -238,10 +255,11 @@ label:
     wait 1 pattern [, timeout] | wait 1 change [, timeout]
     in   <src>, <n>
     out  <dest>, <n>
-    push|pull [iffull|ifempty] [block|noblock]
+    push [iffull|ifnotempty] [block|noblock]
+    pull [ifempty] [block|noblock]
     mov  <dest>, [~|::]<src>
     irq  set|clear|wait <idx>
-    set  <dest>, <value>
+    set  <dest>, <value>             ; 0-65535 for x and y, 0-255 otherwise
 ```
 
 The delay is written in brackets, e.g. `[3]`. The defaults match PIO:

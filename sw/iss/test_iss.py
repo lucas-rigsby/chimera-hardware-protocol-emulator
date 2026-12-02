@@ -195,6 +195,123 @@ def test_sweep_coverage():
     assert not missing, f"generator never reached: {missing}"
 
 
+# ---------------------------------------------------------------- ISA v4 (2026-12-02)
+def _run(src, cycles, **kw):
+    s = System()
+    h = Host(s)
+    h.load(0, assemble(src), **kw)
+    return s, h
+
+
+def test_v4_deadline_first_interval_is_full_period():
+    """isa §7: `mov deadline, null` arms D := CYCLE + 1, so the first
+    `wait deadline+` interval is exactly PERIOD (v3 gave PERIOD - 1)."""
+    s, h = _run("mov deadline, null\nloop: wait 1 deadline+\njmp loop", 0)
+    h.wr(ENG_BASE(0) + 12, 100 << 8)                 # PERIOD = 100.0
+    h.wr(0x00, 1)
+    rel = []
+    while len(rel) < 4:
+        pc = s.eng[0].pc
+        s.step()
+        if pc == 1 and s.eng[0].pc == 2:
+            rel.append(s.cycle)
+    assert [b - a for a, b in zip(rel, rel[1:])] == [100, 100, 100]
+    s2, h2 = _run("mov deadline, null\nloop: wait 1 deadline+\nset pins, 1\nend: jmp end", 0)
+    h2.wr(ENG_BASE(0) + 12, 100 << 8)
+    h2.wr(0x00, 1)
+    arm = s2.cycle
+    for _ in range(50):
+        pc = s2.eng[0].pc
+        s2.step()
+        if pc == 1 and s2.eng[0].pc == 2:
+            break
+    assert s2.cycle - arm == 2, "first release in the cycle after the arm"
+
+
+def test_v4_jmp_stuffed_tx():
+    """isa §8: STUFFED marks the `out pins, 1` that drove a stuff bit, and
+    `jmp stuffed` sees it. N=5 identical, data all 0: the 6th OUT is the stuff."""
+    s, h = _run("set stuff, 5\nloop: out pins, 1\njmp stuffed, hit\njmp loop\n"
+                "hit: irq set 0\njmp loop", 0, pinctrl=8 | 1 << 5)
+    h.own({8: 0})
+    s.host_tx_push(0, 0)
+    s.step()
+    h.wr(0x00, 1)
+    flags, hits = [], 0
+    for _ in range(80):
+        pc = s.eng[0].pc
+        s.step()
+        if pc == 1 and s.eng[0].pc == 2:
+            flags.append(s.eng[0].stuffed)
+        if pc == 2 and s.eng[0].pc == 4:
+            hits += 1
+        if hits == 2:
+            break
+    assert flags[:7] == [False] * 5 + [True, False], flags
+    assert flags == [False] * 5 + [True] + [False] * 5 + [True], flags
+
+
+def test_v4_jmp_stuffed_rx():
+    """isa §8: STUFFED marks the `in pins, 1` that discarded a bit (RX, N=5)."""
+    s, h = _run("set stuff, 6\nloop: in pins, 1\njmp stuffed, hit\njmp loop\n"
+                "hit: jmp loop", 0, shiftctrl=0x0C)
+    h.wr(0x00, 1)
+    flags = []
+    for _ in range(80):
+        pc = s.eng[0].pc
+        s.step(uio_in=0)
+        if pc == 1 and s.eng[0].pc == 2:
+            flags.append(s.eng[0].stuffed)
+        if len(flags) == 7:
+            break
+    assert flags == [False] * 5 + [True, False], flags
+    assert s.eng[0].isr_count == 6, "the discarded bit did not enter the ISR"
+
+
+def test_v4_jmp_not_pin():
+    """`jmp !pin` is taken when GPIO[JMP_PIN] = 0 and not when it is 1."""
+    for level, want in ((0, 3), (1, 1)):
+        s, h = _run("jmp !pin, yes\nno: jmp no\nnop\nyes: jmp yes", 0, execctrl=0 << 16)
+        for _ in range(3):
+            s.step(uio_in=level)          # through the 2-flop synchronizer (R10)
+        h.wr(0x00, 1)
+        for _ in range(8):
+            s.step(uio_in=level)
+        assert s.eng[0].pc == want, (level, s.eng[0].pc)
+
+
+def test_v4_push_ifnotempty():
+    """`push ifnotempty` pushes a partial ISR and skips an empty one."""
+    s, h = _run("set x, 5\nin x, 4\npush ifnotempty\npush ifnotempty\nend: jmp end", 0,
+                shiftctrl=0)
+    h.wr(0x00, 1)
+    for _ in range(12):
+        s.step()
+    assert s.rx[0].level == 1
+    assert s.eng[0].isr_count == 0
+
+
+def test_v4_set_16bit():
+    """SET takes a 16-bit immediate for x and y; pins/pindirs/stuff stay 8-bit."""
+    s, h = _run("set x, 50000\nset y, 0xFFFF\nend: jmp end", 0)
+    h.wr(0x00, 1)
+    for _ in range(6):
+        s.step()
+    assert (s.eng[0].x, s.eng[0].y) == (50000, 0xFFFF)
+    for bad in ("set pins, 256", "set x, 65536", "pull ifnotempty", "push iffull ifnotempty"):
+        try:
+            assemble(bad)
+        except ValueError:
+            continue
+        raise AssertionError(f"assembler accepted {bad!r}")
+    for w in (0xE0000100, 0x80000000 | 1 << 18 | 1 << 15, 0x80000000 | 1 << 17 | 1 << 15):
+        try:
+            check_encoding(w)
+        except AssertionError:
+            continue
+        raise AssertionError(f"ISS accepted {w:#x}")
+
+
 # pytest entry points: the check_* functions return their statistics for the
 # command-line report below; pytest wants tests that return None.
 def test_stuffing_properties():

@@ -4,7 +4,7 @@
     mov y, osr
 .wrap_target
     wait 0 gpio 14           ; falling edge of the start bit
-    mov deadline, null       ; D = now
+    mov deadline, null       ; D = now + 1 (v4)
     mov deadline+, y         ; D = centre of the start bit
     set x, 7
     wait 1 deadline+         ; at the start-bit centre; D += PERIOD

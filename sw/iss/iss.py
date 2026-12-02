@@ -168,8 +168,8 @@ class Instr:
 
 
 _USED = {0: (0xF << 15) | 0xFF, 1: (1 << 18) | (7 << 15) | (1 << 14) | 31,
-         2: (7 << 16) | 31, 3: (0xF << 15) | 31, 4: 7 << 16,
-         5: (0xF << 15) | (3 << 13) | (0xF << 9), 6: (3 << 17) | 7, 7: (7 << 16) | 0xFF}
+         2: (7 << 16) | 31, 3: (0xF << 15) | 31, 4: 0xF << 15,
+         5: (0xF << 15) | (3 << 13) | (0xF << 9), 6: (3 << 17) | 7, 7: (7 << 16) | 0xFFFF}
 
 
 def check_encoding(w: int) -> None:
@@ -177,7 +177,7 @@ def check_encoding(w: int) -> None:
     i = Instr.decode(w)
     assert i.args & ~_USED[i.op] == 0, f"R7: unused argument bits set in {w:#010x}"
     if i.op == 0:
-        assert i.f(18, 15) <= 11, "R7: reserved JMP condition"
+        assert i.f(18, 15) <= 13, "R7: reserved JMP condition"
     elif i.op == 1:
         src = i.f(17, 15)
         assert src <= 6, "R7: reserved WAIT source"
@@ -187,6 +187,10 @@ def check_encoding(w: int) -> None:
             assert i.f(14, 14) == 0, "R7: wait deadline cannot take a timeout"
     elif i.op == 3:
         assert i.f(18, 15) <= 9, "R7: reserved OUT dest"
+    elif i.op == 4:
+        if i.f(15, 15):
+            assert i.f(18, 18) == 0, "R7: ifnotempty is for PUSH only"
+            assert i.f(17, 17) == 0, "R7: iffull and ifnotempty together"
     elif i.op == 5:
         assert i.f(18, 15) <= 11 and i.f(14, 13) <= 2 and i.f(12, 9) <= 9, \
             "R7: reserved MOV dest/op/src"
@@ -194,6 +198,8 @@ def check_encoding(w: int) -> None:
         assert i.f(18, 17) <= 2, "R7: reserved IRQ mode"
     elif i.op == 7:
         assert i.f(18, 16) <= 4, "R7: reserved SET dest"
+        if i.f(18, 16) not in (1, 2):
+            assert i.f(15, 8) == 0, "R7: SET data wider than 8 bits for pins/pindirs/stuff"
 
 
 # ---------------------------------------------------------------- state
@@ -260,7 +266,8 @@ class Engine:
     step_pending: bool = False
     timeout: bool = False
     stufferr: bool = False
-    stuff_en: int = 0            # bit0 TX, bit1 RX (SET STUFF)
+    stuffed: bool = False        # isa §8: last stuffing-unit IN/OUT was a stuff bit
+    stuff_en: int = 0           # bit0 TX, bit1 RX (SET STUFF)
     tx_run: int = 0
     tx_last: int = 0
     rx_run: int = 0
@@ -706,7 +713,8 @@ class System:
             cond, addr = ins.f(18, 15), ins.f(7, 0)
             take = [True, old.x == 0, old.x != 0, old.y == 0, old.y != 0, old.x != old.y,
                     bool((gpio >> g("execctrl", 20, 16)) & 1), old.osr_count < pull_th,
-                    pattern_ok, old.timeout, old.stufferr, old.dend][cond]
+                    pattern_ok, old.timeout, old.stufferr, old.dend, old.stuffed,
+                    not (gpio >> g("execctrl", 20, 16)) & 1][cond]
             if cond == 2:
                 en.x = (old.x - 1) & M32
             if cond == 4:
@@ -755,6 +763,7 @@ class System:
             discard = False
             if src == 0 and n == 1 and old.stuff_en & 2:             # R23 RX destuff
                 b = data
+                en.stuffed = old.rx_run == st_n                      # isa §8 STUFFED
                 if old.rx_run == st_n:
                     discard = True
                     if (b == 1) if st_ones else (b == old.rx_last):
@@ -791,6 +800,7 @@ class System:
                 s = 0 if st_ones else 1 - old.tx_last                # R23 TX stuff bit
                 pin_w.append((out_base, out_cnt, s))
                 en.tx_last, en.tx_run = s, (0 if st_ones else 1)
+                en.stuffed = True                                    # isa §8 STUFFED
                 self._stat("tx_stuff")
             else:
                 osr, cnt = old.osr, old.osr_count
@@ -820,6 +830,7 @@ class System:
                         pin_w.append((out_base, out_cnt, data))
                         if n == 1 and old.stuff_en & 1:
                             en.tx_run, en.tx_last = _run_next(old.tx_run, old.tx_last, data, st_ones), data
+                            en.stuffed = False                       # isa §8 STUFFED
                     elif dest == 1:
                         en.x = data
                     elif dest == 2:
@@ -831,15 +842,16 @@ class System:
                     elif dest == 6:
                         en.isr, en.isr_count = data, n
                     elif dest == 7:
-                        en.dl = (cyc + data) & M32                   # R12 arm
+                        en.dl = (cyc + 1 + data) & M32               # R12 arm (v4: from next cycle)
                     elif dest == 8:
                         en.dl = (old.dl + data) & M32                # R12 accumulate
                     elif dest == 9:
                         set_dptr(data)                               # R36
         elif op == 4:                                                # PUSH / PULL
             is_pull, cond, block = ins.f(18, 18), ins.f(17, 17), ins.f(16, 16)
+            nonempty = ins.f(15, 15)                                 # v4 push ifnotempty
             if not is_pull:
-                if not (cond and old.isr_count < push_th):
+                if not (cond and old.isr_count < push_th) and not (nonempty and old.isr_count == 0):
                     if dmem_push:                                    # R36: never stalls
                         dmem_push_word(old.isr)
                         en.isr, en.isr_count = 0, 0
@@ -905,7 +917,7 @@ class System:
             elif dest == 8:
                 en.crc = v & _m(crc_w)
             elif dest == 9:
-                en.dl = (cyc + v) & M32                              # R12 arm
+                en.dl = (cyc + 1 + v) & M32                          # R12 arm (v4: from next cycle)
             elif dest == 10:
                 en.dl = (old.dl + v) & M32                           # R12 accumulate
             elif dest == 11:
@@ -925,7 +937,7 @@ class System:
             else:
                 en.irq_wait_armed = False
         else:                                                        # SET
-            dest, data = ins.f(18, 16), ins.f(7, 0)
+            dest, data = ins.f(18, 16), ins.f(15, 0)                 # v4: 16 bits for x/y
             if dest == 0:
                 pin_w.append((set_base, set_cnt, data))
             elif dest == 1:
@@ -938,7 +950,7 @@ class System:
                 en.stuff_en = data & 3
                 if data & 4:
                     en.tx_run = en.rx_run = 0
-                    en.stufferr = False
+                    en.stufferr = en.stuffed = False
 
         # side-set (§4): applied at issue, even when the instruction stalls
         side_n, side_opt = g("execctrl", 23, 21), g("execctrl", 24, 24)
@@ -1061,6 +1073,8 @@ def rand_word(rng: random.Random, prog_lo=0, prog_hi=31, side_bits=0, allow_pc=F
         r = rng.random()
         if r < 0.1:
             return encode_set("stuff", 3, 0, s)
+        if r < 0.2:
+            return encode_jmp("stuffed", rng.randint(prog_lo, prog_hi), 0, s)   # v4
         if r < 0.55:
             return encode_out("pins", 1, 0, s)
         return encode_in("pins", 1, 0, s)
@@ -1088,8 +1102,10 @@ def rand_word(rng: random.Random, prog_lo=0, prog_hi=31, side_bits=0, allow_pc=F
         return encode_out(dest, n, d, s)
     if k == 4:
         blk = allow_block and rng.random() < 0.3
-        f = encode_push if rng.random() < 0.5 else encode_pull
-        return f(rng.random() < 0.5, blk, d, s)
+        if rng.random() < 0.5:
+            q = rng.randrange(3)                                     # none, iffull, ifnotempty (v4)
+            return encode_push(q == 1, blk, d, s, ifnotempty=q == 2)
+        return encode_pull(rng.random() < 0.5, blk, d, s)
     if k == 5:
         dests = ["pins", "x", "y", "pindirs", "isr", "osr", "crc", "deadline+"]
         dests += (["pc"] if allow_pc else []) + (["exec"] if allow_exec else [])
@@ -1099,8 +1115,8 @@ def rand_word(rng: random.Random, prog_lo=0, prog_hi=31, side_bits=0, allow_pc=F
     if k == 6:
         return encode_irq(rng.choice(["set", "clear"]), rng.randrange(8), d, s)
     if k == 7:
-        return encode_set(rng.choice(["pins", "x", "y", "pindirs", "stuff"]),
-                          rng.randrange(256), d, s)
+        dest = rng.choice(["pins", "x", "y", "pindirs", "stuff"])
+        return encode_set(dest, rng.randrange(0x10000 if dest in ("x", "y") else 256), d, s)
     return nop(d, s)
 
 
@@ -1267,7 +1283,7 @@ def ex_r10_loop():
 
 
 def ex_r12_timer():
-    """R12: out deadline (500) ; wait deadline ; set pins,1 -> pin rises 502 clks after OUT."""
+    """R12: out deadline (500) ; wait deadline ; set pins,1 -> pin rises 503 clks after OUT (v4: D = CYCLE + 1 + 500)."""
     s, h, _ = _sys_with("pull\nout deadline, 32\nwait 1 deadline\nset pins, 1\nend: jmp end",
                         pinctrl=8 << 11 | 1 << 16)
     h.own({8: 0})
@@ -1326,7 +1342,7 @@ def ex_r23_stuff_engine():
 
 def ex_r24_timeout():
     """R24: `out deadline,32` (5000), then `wait pattern, timeout` with no match ->
-    releases exactly 5000 clks after the OUT, with TIMEOUT=1."""
+    releases exactly 5001 clks after the OUT (v4: D = CYCLE + 1 + 5000), with TIMEOUT=1."""
     s, h, _ = _sys_with("pull\nout deadline, 32\nwait 1 pattern, timeout\nend: jmp end")
     h.wr(ENG_BASE(0) + 10, 0b11)
     h.wr(ENG_BASE(0) + 11, 0b10)
@@ -1352,14 +1368,14 @@ def ex_r12_period():
     h.wr(ENG_BASE(0) + 12, 434 << 8 | 7)
     h.wr(0x00, 1)
     rel = []
-    while len(rel) < 1002:
+    while len(rel) < 1001:
         pc = s.eng[0].pc
         s.step()
         if pc == 1 and s.eng[0].pc == 2:
             rel.append(s.cycle - 1)
-    # rel[0] is late by one clk (D was already reached when the wait first issued);
-    # every later release lands exactly on its deadline, so span 1000 periods from rel[1].
-    return rel[1001] - rel[1]
+    # v4: `mov deadline, null` arms D := CYCLE + 1, so even the first release
+    # lands on its deadline and the span counts from rel[0].
+    return rel[1000] - rel[0]
 
 
 def ex_r35_delta():
@@ -1515,14 +1531,14 @@ DIRECTED = [
     (ex_r8_exec, (9, 2, 6, False), "R8 MOV EXEC and R14 INSTR"),
     (ex_r9_clkdiv, 4340, "R9 115200-baud divider example"),
     (ex_r10_loop, 3, "R10 loopback example: 3 clks"),
-    (ex_r12_timer, 502, "R12 deadline example: 502 clks"),
+    (ex_r12_timer, 503, "R12 deadline example: 503 clks"),
     (ex_r12_period, 434027, "R12 drift-free PERIOD: 1000 periods = 434 027 clks"),
     (ex_r35_delta, 450, "R35 delta timestamp example"),
     (ex_r36_dmem, (0x1234, 6), "R36 DMEM pull example"),
     (ex_r37_record_replay, (True, 0), "R37 record and replay, exact in simulation"),
     (ex_r13_crc_engine, 0xCBF43926, "R13 CRC-32 check value through an engine"),
     (ex_r23_stuff_engine, [0, 0, 0, 0, 0, 1, 0], "R23 stuffing example on a pin"),
-    (ex_r24_timeout, (5000, True), "R24 timeout example"),
+    (ex_r24_timeout, (5001, True), "R24 timeout example"),
     (ex_r25_chain, ([7, 8, 9], 0), "R25 chaining"),
     (ex_r26_step, (5, 1), "R26 STEP example"),
     (ex_r27_wired_and, (1, 0), "R27 wired-AND loopback"),

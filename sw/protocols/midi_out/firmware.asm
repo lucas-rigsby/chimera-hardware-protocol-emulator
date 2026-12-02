@@ -17,8 +17,7 @@ msg:
     jmp y--, go              ; Y = n - 1 bytes after this one
     jmp msg
 go:
-    set x, 1
-    mov deadline, x          ; D = now + 1: the next clk, when the WAIT runs
+    mov deadline, null       ; D = now + 1 (v4): the next clk, when the WAIT runs
 byte:
     wait 1 deadline+         ; end of the previous stop bit (or now)
 start:

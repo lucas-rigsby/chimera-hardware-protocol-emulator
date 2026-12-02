@@ -22,8 +22,8 @@
     set pins, 1             ; mark before break
     pull                    ; header
     out y, 24               ; y = N; the start code stays in OSR bits 7:0
-    set x, 2
-    mov deadline, x         ; D = now + 2: the wait below releases exactly at D
+    set x, 1
+    mov deadline, x         ; D = now + 1 + 1 (v4): the wait below releases exactly at D
     set x, 43
     wait 1 deadline+
 brk_start:
@@ -39,8 +39,8 @@ mab:
     jmp x--, mab            ; 4 bit times, then the slot re-arm below
 slot:
     pull ifempty            ; next 4 slots, only once OSR is used up (stalls at mark)
-    set x, 2
-    mov deadline, x         ; re-arm: D = now + 2
+    set x, 1
+    mov deadline, x         ; re-arm: D = now + 1 + 1 (v4)
     set x, 7
     wait 1 deadline+
 start:

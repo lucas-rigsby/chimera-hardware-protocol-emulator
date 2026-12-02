@@ -17,8 +17,8 @@
 .wrap_target
     pull
     out null, 16            ; drop the unused top half
-    set x, 2
-    mov deadline, x         ; D = now + 2: the wait below releases exactly at D
+    set x, 1
+    mov deadline, x         ; D = now + 1 + 1 (v4): the wait below releases exactly at D
     set y, 15
     wait 1 deadline+
     set pins, 0             ; start bit, first half

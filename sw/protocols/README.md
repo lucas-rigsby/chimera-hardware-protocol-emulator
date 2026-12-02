@@ -94,12 +94,12 @@ collects those findings in one list.
 | | `microwire_controller` | 18 | microwire | 93C46 write and read | — |
 | | `sent_tx` | 44 | peer model (no sigrok decoder) | fast channel, 3 µs tick | — |
 | | `sdi12_sensor` | 61 | uart + peer model | address query, other address silent | — |
-| IR and media | `nec_ir_tx`, `nec_ir_tx_carrier` | 42, 59 | ir_nec | `test_media.py`: frame, repeat, timing, 38 kHz carrier | — |
+| IR and media | `nec_ir_tx`, `nec_ir_tx_carrier` | 41, 59 | ir_nec | `test_media.py`: frame, repeat, timing, 38 kHz carrier | — |
 | | `nec_ir_rx` | 37 | ir_nec | frame, repeat, short-burst rejection | — |
-| | `rc5_tx` | 21 | ir_rc5 | two frames, timing | — |
-| | `i2s_tx` | 23 | i2s | 24-bit 48 kHz, 16-bit | — |
-| | `midi_out` | 17 | uart (31 250 baud) | notes, baud | — |
-| | `cec_initiator` | 37 | cec | ACKed frame, poll NACK, timing | — |
+| | `rc5_tx` | 20 | ir_rc5 | two frames, timing | — |
+| | `i2s_tx` | 22 | i2s | 24-bit 48 kHz, 16-bit | — |
+| | `midi_out` | 16 | uart (31 250 baud) | notes, baud | — |
+| | `cec_initiator` | 36 | cec | ACKed frame, poll NACK, timing | — |
 | Record/replay | `sw/programs/record.asm`, `replay.asm` | | trace comparison | `sw/iss/test_iss.py` (P14 over random traces; `--p14` runs 1000) | R37 |
 
 "—" in the Req column means a bonus protocol: not claimed (the spec's

@@ -28,8 +28,8 @@
     mov osr, isr             ; frame bits (OSR count 0; 32 after the last bit)
     mov isr, y               ; keep the repeat flag in the ISR
     set y, 15                ; AGC: 16 units
-    set x, 2
-    mov deadline, x          ; D = now + 2: when the first WAIT runs
+    set x, 1
+    mov deadline, x          ; D = now + 1 + 1 (v4): when the first WAIT runs
 bu1:
     set x, 20                ; 21 carrier cycles per unit
 cy1:

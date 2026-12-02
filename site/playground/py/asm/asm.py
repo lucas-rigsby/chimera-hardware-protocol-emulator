@@ -22,7 +22,8 @@ from dataclasses import dataclass, field
 OP = {"jmp": 0, "wait": 1, "in": 2, "out": 3, "pushpull": 4, "mov": 5, "irq": 6, "set": 7}
 
 JMP_COND = {"always": 0, "!x": 1, "x--": 2, "!y": 3, "y--": 4, "x!=y": 5, "pin": 6,
-            "!osre": 7, "pattern": 8, "timeout": 9, "stufferr": 10, "dend": 11}
+            "!osre": 7, "pattern": 8, "timeout": 9, "stufferr": 10, "dend": 11,
+            "stuffed": 12, "!pin": 13}
 WAIT_SRC = {"gpio": 0, "pin": 1, "irq": 2, "deadline": 3, "pattern": 4, "deadline+": 5,
             "change": 6}
 IN_SRC = {"pins": 0, "x": 1, "y": 2, "null": 3, "isr": 4, "osr": 5, "time": 6, "delta": 7}
@@ -82,8 +83,11 @@ def encode_out(dest: str, n: int, delay=0, side=0) -> int:
     return _word(OP["out"], (OUT_DEST[dest] << 15) | _n5(n), delay, side)
 
 
-def encode_push(iffull=False, block=True, delay=0, side=0) -> int:
-    return _word(OP["pushpull"], (0 << 18) | (int(iffull) << 17) | (int(block) << 16), delay, side)
+def encode_push(iffull=False, block=True, delay=0, side=0, ifnotempty=False) -> int:
+    if iffull and ifnotempty:
+        raise AsmError("push cannot take both iffull and ifnotempty")
+    return _word(OP["pushpull"], (0 << 18) | (int(iffull) << 17) | (int(block) << 16)
+                 | (int(ifnotempty) << 15), delay, side)
 
 
 def encode_pull(ifempty=False, block=True, delay=0, side=0) -> int:
@@ -102,8 +106,9 @@ def encode_irq(mode: str, idx: int, delay=0, side=0) -> int:
 
 
 def encode_set(dest: str, value: int, delay=0, side=0) -> int:
-    if not 0 <= value <= 255:
-        raise AsmError(f"set value {value} out of range 0-255")
+    lim = 0xFFFF if dest in ("x", "y") else 255      # isa v4: 16-bit immediate for x/y
+    if not 0 <= value <= lim:
+        raise AsmError(f"set {dest} value {value} out of range 0-{lim}")
     return _word(OP["set"], (SET_DEST[dest] << 16) | value, delay, side)
 
 
@@ -243,8 +248,11 @@ def _assemble_line(line: str, val, side_count: int, side_opt: bool) -> int:
     if mn in ("push", "pull"):
         cond = ("iffull" if mn == "push" else "ifempty") in a
         block = "noblock" not in a
-        f = encode_push if mn == "push" else encode_pull
-        return f(cond, block, **kw)
+        if mn == "push":
+            return encode_push(cond, block, ifnotempty="ifnotempty" in a, **kw)
+        if "ifnotempty" in a:
+            raise AsmError("ifnotempty is for push only")
+        return encode_pull(cond, block, **kw)
     if mn == "mov":
         src = a[1]
         op = ""

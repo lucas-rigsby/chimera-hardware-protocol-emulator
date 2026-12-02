@@ -2,10 +2,10 @@
 ; PERIOD = 434 + 7/256 clks per bit at 50 MHz = 115 200 baud.
 .timing start, stop, 3906, 3907   ; start bit to stop bit = 9 periods
     set pins, 1              ; idle high
-    set y, 2                 ; arm 2 clks ahead, so the first wait lands exactly on D
+    set y, 1                 ; arm 2 clks ahead (v4: D = now + 1 + y), so the first wait lands exactly on D
 .wrap_target
     pull                     ; next byte from the host
-    mov deadline, y          ; D = now + 2
+    mov deadline, y          ; D = now + 1 + 1
     set x, 7
     wait 1 deadline+         ; releases exactly at D; D += PERIOD
 start:

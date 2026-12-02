@@ -31,8 +31,7 @@
     out null, 8
     out y, 1                 ; repeat flag
     mov osr, isr             ; the 32 frame bits, sent LSB first
-    set x, 1
-    mov deadline, x          ; D = now + 1: the next clk, when the WAIT runs
+    mov deadline, null       ; D = now + 1 (v4): the next clk, when the WAIT runs
     wait 1 deadline+         ; frame start
     set x, 14           side 1   ; AGC burst
 agc:

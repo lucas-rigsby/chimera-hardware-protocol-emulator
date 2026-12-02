@@ -23,8 +23,7 @@
     pull
     out x, 1                 ; start flag
     jmp !x, bits
-    set x, 1
-    mov deadline, x          ; D = now + 1: the next clk, when the WAIT runs
+    mov deadline, null       ; D = now + 1 (v4): the next clk, when the WAIT runs
     wait 1 deadline+
 start_lo:
     set pindirs, 1           ; start bit: low 25u

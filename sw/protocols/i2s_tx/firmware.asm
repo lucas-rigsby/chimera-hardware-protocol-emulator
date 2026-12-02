@@ -20,8 +20,7 @@
     pull                side 0
     mov y, osr          side 0           ; slot width - 2
     out null, 32        side 0           ; empty the OSR: the next OUT autopulls
-    set x, 1            side 0
-    mov deadline, x     side 0           ; D = now + 1: the next clk, when the WAIT runs
+    mov deadline, null  side 0           ; D = now + 1 (v4): the next clk, when the WAIT runs
     wait 1 deadline+    side 0           ; lead-in: WS low, SD low
     mov x, y            side 1
 .wrap_target

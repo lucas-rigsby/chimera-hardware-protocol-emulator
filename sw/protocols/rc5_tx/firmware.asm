@@ -24,8 +24,7 @@ enc:
     mov osr, isr             ; 28 half bits in [27:0]
     out null, 4
     set x, 27
-    set y, 1
-    mov deadline, y          ; D = now + 1: the next clk, when the WAIT runs
+    mov deadline, null       ; D = now + 1 (v4): the next clk, when the WAIT runs
 half:
     wait 1 deadline+
     out pins, 1
