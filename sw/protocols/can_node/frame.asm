@@ -122,8 +122,7 @@ ferr:
     set y, 1
 err:
     irq set ERR
-    irq wait GO              ; engine 0 sends the error flag
-    pull                     ; the bit it sampled before seeing ERR
+    irq wait GO              ; engine 0 sends the error flag (it samples no more)
 st:
     mov isr, ~y
     push

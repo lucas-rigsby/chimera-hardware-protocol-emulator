@@ -36,7 +36,7 @@ Bit counts n = 1–32 are encoded in 5 bits, with 0 meaning 32.
 | IN | 18:16 src, 4:0 n | src: 0 `pins` (IN_BASE upward), 1 `x`, 2 `y`, 3 `null` (zeros), 4 `isr`, 5 `osr`, 6 `time` (CYCLE), 7 `delta` (CYCLE − STAMP, then STAMP := CYCLE) |
 | OUT | 18:15 dest, 4:0 n | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `pindirs`, 5 `pc`, 6 `isr`, 7 `deadline` (D := CYCLE + data), 8 `deadline+` (D := D + data), 9 `dptr`; 10–15 reserved |
 | PUSH/PULL | 18 dir (0 push, 1 pull), 17 if (iffull / ifempty), 16 block | |
-| MOV | 18:15 dest, 14:13 op, 12:9 src | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `pindirs`, 4 `exec`, 5 `pc`, 6 `isr`, 7 `osr`, 8 `crc`, 9 `deadline`, 10 `deadline+`, 11 `dptr`; 12–15 reserved. op: 0 none, 1 `~` invert, 2 `::` bit-reverse; 3 reserved. src: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `status`, 5 `isr`, 6 `osr`, 7 `crc`, 8 `time`, 9 `delta`; 10–15 reserved |
+| MOV | 18:15 dest, 14:13 op, 12:9 src | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `pindirs`, 4 `exec`, 5 `pc`, 6 `isr`, 7 `osr`, 8 `crc`, 9 `deadline`, 10 `deadline+`, 11 `dptr`; 12–15 reserved. op: 0 none, 1 `~` invert, 2 `::` bit-reverse; 3 reserved. src: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `status`, 5 `isr`, 6 `osr`, 7 `crc`, 8 `time`, 9 `delta`, 10 `since` (CYCLE − MSTAMP, §7); 11–15 reserved |
 | IRQ | 18:17 mode, 2:0 idx | mode: 0 `set`, 1 `clear`, 2 `wait` (set, then stall until the flag is clear); 3 reserved |
 | SET | 18:16 dest, 7:0 data | dest: 0 `pins` (SET_BASE, SET_COUNT ≤ 8), 1 `x`, 2 `y` (zero-extended), 3 `pindirs`, 4 `stuff` (bit 0 TX enable, bit 1 RX enable, bit 2 clear counters and STUFFERR); 5–7 reserved |
 
@@ -142,6 +142,13 @@ An engine whose next pc lies in a bank not mapped to it is an R7 case.
   - `time` reads CYCLE. `delta` reads (CYCLE − STAMP) mod 2³² and sets
     STAMP := CYCLE when the instruction completes. A stalled IN changes
     nothing, so its re-issue reads the full delta.
+- **Match stamp (R35).** In every cycle while the engine is enabled, it
+  evaluates M = ((GPIO & PATMASK) = PATVAL) on the GPIO value it sees (after
+  the synchronizer, as JMP PATTERN does). If M = 1 and M was 0 in its previous
+  enabled cycle, MSTAMP := CYCLE. This runs whatever the engine is executing,
+  stalled or not. `mov <dest>, since` reads (CYCLE − MSTAMP) mod 2³² and has
+  no side effect, so `mov deadline, ~since` sets D := MSTAMP − 1: firmware can
+  time from an edge it noticed late.
 - **OUT of n bits.**
   - Right shift: data := OSR[n−1:0] and OSR >>= n.
   - Left shift: data := OSR[31:32−n] and OSR <<= n.

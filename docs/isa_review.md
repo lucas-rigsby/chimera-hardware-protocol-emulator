@@ -6,11 +6,11 @@ ISA made hard in `sw/protocols/GAPS_<family>.md`. This file merges those notes
 into one list, so the ISA can be judged as a whole before the engine-core RTL
 freezes it.
 
-**Status (2026-12-02):** every finding below is open. No ISA change has been
-made. **None of them blocks a requirement:** every claimed protocol passes
+**Status (2026-12-02):** one ISA change has been made: the R35 match stamp
+(#14, `mov x, since`). Every other finding is open. **None of them blocks a requirement:** every claimed protocol passes
 with the v3 ISA. The cost shows up in instruction count, registers, margin, or
 host help. The one claim that was narrowed instead of fixed is CAN (R32):
-2 engines, all 4 IMEM banks, a 60–75 % sample point at 1 Mbit/s,
+2 engines, all 4 IMEM banks, a 60–85 % sample point at 1 Mbit/s,
 host-assisted retry after lost arbitration, and host-assisted stuff-error
 recovery.
 
@@ -45,7 +45,7 @@ These fields are free, so most fixes below need no new opcode:
 | 11 | **`wait change` SNAP cannot be loaded; no wait on "edge or pattern."** | serial G4–G5 | 3 words; I2C target checks STOP and repeated START only at byte starts | `mov snap, pins` (a free MOV destination) | small |
 | 12 | **CHAIN is one-way** (engine e to e+1). | CAN §1 | the back channel uses IRQ flags; all 8 are taken by CAN | a 2-word mailbox or a CHAIN back-edge | moderate |
 | 13 | **No engine can abort another engine's blocked PULL or WAIT, and PULL has no timeout.** | CAN §3 | after a stuff error, CAN's engine 1 stays blocked on `pull`, so the host restarts it (IRQ flag 6, SERR) | `pull` with the timeout bit (bounded by D); or an IRQ-driven restart | small |
-| 14 | **Edge detection is slow next to a 50-clk bit.** Resynchronization sees an edge about 5 clks late (2 sync + 3 instructions), and the instructions after the sample point take another 6–10 clks. | CAN §2 | at 1 Mbit/s the sample point is limited to 60–75 %: 80–90 % fails (kept as strict xfail tests), and so does 50 % with 240 ns loop delay | an edge timestamp latched by `wait change`, so firmware measures the edge instead of polling for it | 32 flops per engine |
+| 14 | **Edge detection is slow next to a 50-clk bit.** Resynchronization saw an edge about 5 clks late (2 sync + 3 instructions), and the instructions after the sample point take another 6–10 clks. | CAN §2 | was: 60–75 % sample point at 1 Mbit/s | **Done (2026-12-02):** R35 match stamp, MSTAMP := CYCLE when (GPIO & PATMASK) = PATVAL starts to match; `mov x, since` (MOV source 10) reads CYCLE − MSTAMP. CAN now reaches 60–85 % at 1 Mbit/s; 90 % (5 clks of phase segment 2) stays a strict xfail | 32 flops + 1 per engine |
 
 ## Limits that are physics, not ISA
 
