@@ -1,12 +1,13 @@
-# LibreLane 3.1.0.dev4's scripts/openroad/common/pdn_cfg.tcl without its
-# per-macro grid (the approach of the PRISM reference design). This tile's PDN
-# is a single Metal4 stripe layer (PDN_MULTILAYER 0) and the SRAM macros' power
-# pins are Metal4 columns, so pdngen cannot reach them with vias; the macro grid
-# would have no shapes and pdngen fails with PDN-0233. Project.ExtendPowerStripes
-# (scripts/odb_stripes.py) instead runs full-height Metal4 stripes along the
-# macros' own VDD!/VDDARRAY!/VSS! columns right after this step.
-# set_global_connections still ties the macro pins to VPWR/VGND through
-# PDN_MACRO_CONNECTIONS. Selected through PDN_CFG in src/config.json.
+# LibreLane 3.1.0.dev4's scripts/openroad/common/pdn_cfg.tcl sans the
+# per-macro grid ("macro"). On the IHP SG13CMOS5L tile the PDN is a single
+# layer of vertical Metal4 stripes, the same layer as the SRAM's power pins,
+# so pdngen cannot connect the macro by itself: the macro grid would have no
+# shapes, and OpenROAD fails with PDN-0232 / PDN-0233. The SRAM is powered by
+# the Project.ExtendPowerStripes step (librelane_plugin_sram_pdn.py) instead,
+# which runs after OpenROAD.GeneratePDN.
+#
+# ---
+#
 # Copyright 2025 LibreLane Contributors
 #
 # Adapted from OpenLane
@@ -192,4 +193,3 @@ if { $::env(PDN_CORE_RING) == 1 } {
     }
 }
 
-# (LibreLane's per-macro grid removed: see the header)

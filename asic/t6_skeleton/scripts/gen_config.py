@@ -127,7 +127,7 @@ CONFIG = {
     "LINTER_INCLUDE_PDK_MODELS": 1,
     "//sim": "SIM stays undefined so src/sram_bb.v gives synthesis and lint the macro black boxes",
 
-    "//pdn": "Single-layer Metal4 tile PDN on PRISM's grid: a VPWR/VGND pair (2.1 um, 3.52 um apart) every 44.96 um lands on a VDD!/VSS! column pair of the SRAM arrays. src/pdn_cfg.tcl drops LibreLane's per-macro grid; Project.ExtendPowerStripes powers the macros.",
+    "//pdn": "Single-layer Metal4 tile PDN on PRISM's grid: a VPWR/VGND pair (2.1 um, 3.52 um apart) every 44.96 um lands on a VDD!/VSS! column pair of the SRAM arrays. src/pdn_cfg.tcl drops LibreLane's per-macro grid; Project.ExtendPowerStripes (Tiny Tapeout's official step from ttihp-cmos5l-sram-example, librelane_plugin_sram_pdn.py) powers the macros.",
     "PDN_MULTILAYER": 0,
     "PDN_VPITCH": 44.96,
     "PDN_VWIDTH": 2.1,
@@ -137,7 +137,6 @@ CONFIG = {
     "ERROR_ON_PDN_VIOLATIONS": 0,
     "//pdnv": "pdngen's connectivity check runs before Project.ExtendPowerStripes connects the macro pins; LVS is the verdict",
     "EXTEND_STRIPES_SRAM_ARRAY_EVERY_OTHER": True,
-    "EXTEND_STRIPES_PIN_FACE_MARGIN": 0,
     "PDN_MACRO_CONNECTIONS": [line for inst in PLACEMENT
                               for line in (f"{inst} VPWR VGND VDD! VSS!", f"{inst} VPWR VGND VDDARRAY! VSS!")],
 

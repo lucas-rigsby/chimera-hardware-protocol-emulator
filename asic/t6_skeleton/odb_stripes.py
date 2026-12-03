@@ -1,5 +1,5 @@
-# Copied unmodified from github.com/kdp1965/ihp-um-janestreet-prism (Apache-2.0,
-# Ken Pettit), main as of 2026-12-02, for the T6 skeleton (docs/t6_skeleton.md).
+# Source: https://github.com/kdp1965/ihp-um-janestreet-prism (Apache-2.0, (c) Ken Pettit)
+#
 # Extend the tile's vertical power stripes across every hard macro, and
 # power the IHP SRAM macro from stripes on its own tracks (both bit-cell
 # arrays and the standard-cell band between them each get complete
