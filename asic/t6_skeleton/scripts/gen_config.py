@@ -15,8 +15,10 @@ Metal4 signal pins in the top-left corner at x 29.8..191.0):
   * every macro y is a multiple of the 3.78 um row height;
   * macros sharing an x are the same type, so the full-height stripes drawn on
     one macro's columns run on the same columns of the others;
-  * pins are on one long edge (Metal2): each IMEM bank's lo (FS, pins up) and
-    hi (N, pins down) macros face each other across a 41 um routing channel.
+  * pins are on one long edge (Metal2) and every pin edge faces a wide open
+    area. (First layout: each bank's lo/hi pair faced each other across a 41 um
+    channel, two columns of four; detailed routing never converged, about
+    1200-6000 Metal2/Metal3 shorts after 50 iterations, see docs/t6_skeleton.md.)
 """
 import json
 import os
@@ -42,16 +44,19 @@ PLACEMENT = {
     # DMEM: PRISM's placement of the same two macros, flush left
     "dmem0":    (M512, col(0), row(1), "FS"),    # y 3.78..195.12, pins on top
     "dmem1":    (M512, col(0), row(90), "N"),    # y 340.20..531.54, pins at the bottom
-    # IMEM banks 0, 1 in the column at x 497.92..734.72
-    "imem0_lo": (M64, col(11), row(1), "FS"),    # y   3.78..68.14, pins on top
-    "imem0_hi": (M64, col(11), row(29), "N"),    # y 109.62..173.98, pins at the bottom
-    "imem1_lo": (M64, col(11), row(57), "FS"),   # y 215.46..279.82
-    "imem1_hi": (M64, col(11), row(85), "N"),    # y 321.30..385.66
-    # IMEM banks 2, 3 in the column at x 812.64..1049.44
-    "imem2_lo": (M64, col(18), row(1), "FS"),
-    "imem2_hi": (M64, col(18), row(29), "N"),
-    "imem3_lo": (M64, col(18), row(57), "FS"),
-    "imem3_hi": (M64, col(18), row(85), "N"),
+    # IMEM: bank b's lo macro in the bottom row (FS, pins up at y 68.14) and its
+    # hi macro straight above in the second row (N, pins down at y 302.40); the
+    # 234 um channel between the rows holds the logic. x = 3.36 + 134.88 m is
+    # the phase of the 44.96 um grid that puts the most 64x16 pins on Metal2
+    # tracks (15 of 43 stay off-grid at any x; the 512x32 has the same pattern).
+    "imem0_lo": (M64, col(12), row(1), "FS"),    # x 542.88..779.68
+    "imem0_hi": (M64, col(12), row(80), "N"),    # y 302.40..366.76
+    "imem1_lo": (M64, col(18), row(1), "FS"),    # x 812.64..1049.44
+    "imem1_hi": (M64, col(18), row(80), "N"),
+    "imem2_lo": (M64, col(24), row(1), "FS"),    # x 1082.40..1319.20
+    "imem2_hi": (M64, col(24), row(80), "N"),
+    "imem3_lo": (M64, col(30), row(1), "FS"),    # x 1352.16..1588.96
+    "imem3_hi": (M64, col(30), row(80), "N"),
 }
 
 PIN_EDGE = 2.6   # obstruction stops this far short of the pin edge (PRISM)
@@ -150,6 +155,9 @@ CONFIG = {
     "DIODE_CELL": "sg13cmos5l_antennanp/A",
     "RUN_HEURISTIC_DIODE_INSERTION": 0,
     "RUN_ANTENNA_REPAIR": 1,
+    "//drt": "Bounded detailed routing with a DRC report every 4 iterations, so a run that does not converge fails inside the 6-hour job limit with its reports uploaded",
+    "DRT_OPT_ITERS": 40,
+    "DRT_SAVE_DRC_REPORT_ITERS": 4,
     "DRT_ANTENNA_REPAIR_ITERS": 6,
     "DIODE_PADDING": 2,
 
