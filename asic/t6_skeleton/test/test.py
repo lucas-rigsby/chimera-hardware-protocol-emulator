@@ -94,11 +94,15 @@ async def test_bist_passes(dut):
 
 @cocotb.test()
 async def test_bist_catches_dead_macro(dut):
-    """Read data of IMEM bank 2 forced to zero: the march test flags target 2."""
+    """Read data of IMEM bank 2 forced to zero: the march test flags target 2.
+    Forces the macros' output ports, which exist in the RTL and the gate-level netlist."""
     await reset(dut)
-    dut.user_project.dout2.value = Force(0)
+    macros = (dut.user_project.imem2_lo, dut.user_project.imem2_hi)
+    for m in macros:
+        m.A_DOUT.value = Force(0)
     await strobe(dut, C_BIST)
     await ClockCycles(dut.clk, 4 * 1280 + 20)
-    dut.user_project.dout2.value = Release()
+    for m in macros:
+        m.A_DOUT.value = Release()
     s = await status(dut)
     assert s == {"done": 1, "fail": 1, "busy": 0, "fail_t": 2}, s

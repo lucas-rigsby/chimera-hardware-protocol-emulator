@@ -127,6 +127,8 @@ CONFIG = {
     "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
     "MAX_TRANSITION_CONSTRAINT": 0.75,
     "MAX_FANOUT_CONSTRAINT": 8,
+    "//repair": "Run 3 left 70 max-slew / 35 max-cap violations at the slow corner on the shared, high-fanout address/data buses after routing: repair the design again on global-route parasitics",
+    "RUN_POST_GRT_DESIGN_REPAIR": True,
 
     "RUN_LINTER": 1,
     "LINTER_INCLUDE_PDK_MODELS": 1,
