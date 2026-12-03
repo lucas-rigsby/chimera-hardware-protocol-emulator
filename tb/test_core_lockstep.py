@@ -339,3 +339,54 @@ async def lockstep_replay_protocols(dut):
         _, traces = record(getattr(m, fn), **kw)        # the model test itself must pass
         for tr in traces:
             await replay(dut, tr, label)
+
+
+def crc_program(rng, e, size):
+    """Random program whose IN/OUT shifts are <= 8 bits (R13, R7), so the CRC can
+    be on: pins/x/y/null/isr/osr sources, pins/x/y/null destinations."""
+    from asm.asm import encode_in, encode_out, encode_pull, encode_set, encode_mov, encode_jmp
+    lo = 64 * e
+    words = []
+    for _ in range(size - 1):
+        r = rng.random()
+        n = rng.randint(1, 8)
+        if r < 0.35:
+            words.append(encode_in(rng.choice(["pins", "x", "y", "null", "isr", "osr"]), n))
+        elif r < 0.7:
+            words.append(encode_out(rng.choice(["pins", "x", "y", "null"]), n))
+        elif r < 0.8:
+            words.append(encode_pull(False, False))
+        elif r < 0.9:
+            words.append(encode_set(rng.choice(["x", "y"]), rng.randrange(0x10000)))
+        else:
+            words.append(encode_mov(rng.choice(["x", "y", "osr"]),
+                                    rng.choice(["x", "y", "crc", "pins", "isr"])))
+    words.append(encode_jmp("always", lo))
+    return words, lo, lo + size - 1
+
+
+@cocotb.test()
+async def lockstep_crc_random(dut):
+    """R13: random CRC configs (width 1-32, LSB/MSB rule, IN/OUT source, random
+    poly and init) on programs of <= 8-bit shifts in both shift directions."""
+    clock(dut)
+    for seed in range(300, 316):
+        rng = random.Random(seed)
+        t = Twin(dut)
+        await t.start()
+        e = rng.randrange(4)
+        words, lo, hi = crc_program(rng, e, rng.randint(6, 30))
+        w = rng.choice([1, 5, 8, 15, 16, 24, 31, 32, rng.randint(1, 32)])
+        cfg = dict(execctrl=lo | hi << 8, shiftctrl=rng.randrange(16) & ~3 | rng.randint(1, 32) << 4,
+                   pinctrl=rng.randrange(32) | rng.randint(0, 19) << 5 | rng.randrange(32) << 20,
+                   crccfg=(w - 1) | rng.randrange(2) << 5 | rng.choice([1, 2]) << 6,
+                   crcpoly=rng.getrandbits(32))
+        await t.load(e, words, lo, cfg)
+        await t.wr(ENG_BASE(e) + 8, rng.getrandbits(32))            # CRCVAL init (masked)
+        await t.wr(0x00, 1 << e)
+        pad = 0
+        for c in range(400):
+            if rng.random() < 0.2:
+                pad = rng.getrandbits(19) & ~(0x3F << 8)
+            kw = {"push": (e, rng.getrandbits(32))} if rng.random() < 0.15 else {}
+            await t.cycle(pad=pad, **kw)

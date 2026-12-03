@@ -29,9 +29,9 @@ module engine #(
     input  wire [7:0]  cfg_crccfg,
     input  wire [31:0] cfg_crcpoly,
     input  wire [4:0]  cfg_stuffctrl,
-    input  wire [31:0] cfg_patmask,
-    input  wire [31:0] cfg_patval,
-    input  wire [31:0] cfg_period,
+    input  wire [18:0] cfg_patmask,
+    input  wire [18:0] cfg_patval,
+    input  wire [23:0] cfg_period,         // R12: 16.8
     input  wire [1:0]  dmem_own,       // DMEM banks this engine owns (DMEM_MAP)
     // ---- host strobes (applied after the engine update: host wins)
     input  wire        h_ctrl_we,      // CTRL write: enable := h_en
@@ -176,7 +176,7 @@ module engine #(
     wire [63:0] gpio2      = {gpio32, gpio32};
     wire [31:0] in_pins    = gpio2[{1'b0, in_base} +: 32];     // rotate: IN_BASE -> bit 0
     wire        pin_bit    = gpio32[jmp_pin];
-    wire        pattern_ok = (gpio32 & cfg_patmask) == cfg_patval;
+    wire        pattern_ok = (gpio & cfg_patmask) == cfg_patval;
     wire [31:0] since_d    = cycle - r_dl;
     wire        reached    = ~since_d[31];                      // R12: (CYCLE - D) mod 2^32 < 2^31
 
@@ -186,41 +186,52 @@ module engine #(
     endfunction
 
     // pins: write `cnt` pins from `base` (mod 32) with val[0..cnt-1]; GPIO 19..31 do not exist
-    function [18:0] win(input [18:0] reg_in, input [4:0] base, input [5:0] cnt, input [31:0] val);
-        integer p;
-        reg [4:0] idx;
-        begin
-            win = reg_in;
-            for (p = 0; p < 19; p = p + 1) begin
-                idx = p[4:0] - base;
-                if ({1'b0, idx} < cnt)
-                    win[p] = val[idx];
-            end
-        end
+    // (one 32-bit rotate of the value and of the count mask: pin p gets val[(p - base) mod 32])
+    function [31:0] rotl(input [31:0] v, input [4:0] b);
+        rotl = (v << b) | (v >> (6'd32 - {1'b0, b}));            // b = 0: v >> 32 is 0
     endfunction
 
-    // R13: up to 8 bits, transmission order (right shift: bit 0 first)
+    /* verilator lint_off UNUSEDSIGNAL */            // rotated bits 19..31: GPIO that does not exist
+    function [18:0] win(input [18:0] reg_in, input [4:0] base, input [5:0] cnt, input [31:0] val);
+        reg [31:0] m, mr, vr;
+        begin
+            m  = ~(32'hFFFF_FFFF << cnt);                 // cnt 0..32 (32 shifts to 0: all ones)
+            mr = rotl(m, base);
+            vr = rotl(val, base);
+            win = (reg_in & ~mr[18:0]) | (vr[18:0] & mr[18:0]);
+        end
+    endfunction
+    /* verilator lint_on UNUSEDSIGNAL */
+
+    function [31:0] rev32(input [31:0] v);
+        integer i;
+        for (i = 0; i < 32; i = i + 1) rev32[i] = v[31 - i];
+    endfunction
+
+    // R13: up to 8 bits (R7), fed in transmission order (right shift: bit 0 first).
+    // One datapath for both rules: the W-bit register is aligned so its tap is
+    // always bit 31 and every step is a left shift. MSB rule: shift it up by
+    // 32 - W. LSB rule: bit-reverse it (bit 0 becomes bit 31, `>> 1` becomes
+    // `<< 1`). The poly is aligned the same way, so no step needs the width mask.
+    wire [4:0]  crc_sh = 5'd31 - crc_wm1;                          // 32 - W
+    wire [31:0] crc_pl = crc_msb ? (cfg_crcpoly << crc_sh) : rev32(cfg_crcpoly & crc_mask);
+
     function [31:0] crc_feed(input [31:0] c_in, input [31:0] data, input [5:0] n, input right);
         integer k;
-        reg [31:0] c;
-        reg        b, fb;
-        reg [4:0]  bi;
+        reg [31:0] cl;
+        reg [7:0]  bs, d8;
+        reg        fb;
         begin
-            c = c_in;
+            d8 = data[7:0] << (4'd8 - n[3:0]);                    // left order: bit n-1 first
+            for (k = 0; k < 8; k = k + 1) bs[k] = right ? data[k] : d8[7 - k];
+            cl = crc_msb ? (c_in << crc_sh) : rev32(c_in);
             for (k = 0; k < 8; k = k + 1) begin
                 if (k < n) begin
-                    bi = right ? k[4:0] : (n[4:0] - 5'd1 - k[4:0]);   // n <= 8 (R13, R7)
-                    b  = data[bi];
-                    if (crc_msb) begin
-                        fb = c[crc_wm1] ^ b;
-                        c  = ((c << 1) ^ (fb ? cfg_crcpoly : 32'd0)) & crc_mask;
-                    end else begin
-                        fb = c[0] ^ b;
-                        c  = ((c >> 1) ^ (fb ? cfg_crcpoly : 32'd0)) & crc_mask;
-                    end
+                    fb = cl[31] ^ bs[k];
+                    cl = (cl << 1) ^ (fb ? crc_pl : 32'd0);
                 end
             end
-            crc_feed = c;
+            crc_feed = crc_msb ? (cl >> crc_sh) : rev32(cl);
         end
     endfunction
 
@@ -259,6 +270,7 @@ module engine #(
     reg  [31:0] data, v, isr_new, osr_w;
     reg  [5:0]  cnt;
     reg  [6:0]  sum7;
+    reg         crc_go, crc_r;
     reg         discard, ok, take, b;
     reg  [3:0]  lvl;
     reg  [10:0] dadv;
@@ -292,6 +304,7 @@ module engine #(
         pw = 1'b0; dw = 1'b0; pw_base = 5'd0; pw_cnt = 6'd0; pw_data = 32'd0;
         dw_base = 5'd0; dw_cnt = 6'd0; dw_data = 32'd0;
         data = 32'd0; v = 32'd0; isr_new = 32'd0; osr_w = 32'd0; cnt = 6'd0; sum7 = 7'd0;
+        crc_go = 1'b0; crc_r = 1'b0;
         discard = 1'b0; ok = 1'b0; take = 1'b0; b = 1'b0; lvl = 4'd0; dadv = 11'd0;
         acc9 = 9'd0; pacc9 = 9'd0; e_delay = idelay; sdst = 3'd0;
 
@@ -360,13 +373,13 @@ module engine #(
                     if (ok && w[17:15] == 3'd5) begin                  // wait deadline+
                         pacc9  = {1'b0, r_pacc} + {1'b0, cfg_period[7:0]};
                         n_pacc = pacc9[7:0];
-                        n_dl   = r_dl + {8'd0, cfg_period[31:8]} + {31'd0, pacc9[8]};
+                        n_dl   = r_dl + {16'd0, cfg_period[23:8]} + {31'd0, pacc9[8]};
                     end
                 end
                 3'd4: ok = pattern_ok;
                 default: begin                                         // change (R35)
-                    ok = ((gpio & cfg_patmask[18:0]) != r_snap);
-                    if (ok) n_snap = gpio & cfg_patmask[18:0];
+                    ok = ((gpio & cfg_patmask) != r_snap);
+                    if (ok) n_snap = gpio & cfg_patmask;
                 end
                 endcase
                 if (ok)                    n_timeout = 1'b0;
@@ -420,7 +433,7 @@ module engine #(
                     end
                     if (!stall) begin
                         n_isr = isr_new; n_isr_cnt = cnt;
-                        if (crc_src == 2'd1) n_crc = crc_feed(r_crc, data, n5, in_right);
+                        if (crc_src == 2'd1) begin crc_go = 1'b1; crc_r = in_right; end
                     end
                 end
             end
@@ -457,7 +470,7 @@ module engine #(
                         n_osr = osr_w;
                         sum7 = {1'b0, cnt} + {1'b0, n5};
                         n_osr_cnt = (sum7 > 7'd32) ? 6'd32 : sum7[5:0];
-                        if (crc_src == 2'd2) n_crc = crc_feed(r_crc, data, n5, out_right);
+                        if (crc_src == 2'd2) begin crc_go = 1'b1; crc_r = out_right; end
                         case (w[18:15])
                         4'd0: begin
                             pw = 1'b1; pw_base = out_base; pw_cnt = out_cnt; pw_data = data;
@@ -582,6 +595,8 @@ module engine #(
                 endcase
             end
             endcase
+
+            if (crc_go) n_crc = crc_feed(r_crc, data, n5, crc_r);       // one shared CRC unit
 
             // ======================================================== commit or stall
             if (stall) begin

@@ -276,7 +276,47 @@ The design has no other crossings.
 - One sigrok-refereed run per claimed protocol (R15–R19, R28–R32) also passes in lockstep, about 320 000 cycles.
 - Three deliberate RTL bugs (deadline arming, `jmp stuffed`, wrap) each made the suite fail.
 
-**First size numbers** (generic Yosys synthesis, no cell library): 437 flops per engine, against the 606 estimated in R-4. About 18 000 two-input gates per engine, before mapping to the IHP library's complex cells. That is heavier than R-4 assumed, so the first synthesis with the sg13cmos5l library is the next area check.
+**First area numbers (2026-12-02).** Yosys 0.71 `synth` + ABC mapped to the IHP `sg13cmos5l_stdcell` slow-corner library (1.08 V, 125 °C; IHP-Open-PDK `2bbec755`. Tiny Tapeout precheck pins `89d42ee6` (`tt-gds-action` `precheck/action.yml`), whose standard-cell liberty files are byte-identical, so these numbers hold for it; its cell Verilog only adds optional power pins for gate-level simulation), before placement, buffering or CTS. Memories excluded: the chip uses SRAM macros.
+
+| Block | Cells | Area (µm²) | × count | Total (µm²) |
+|-------|-------|-----------|---------|-------------|
+| `engine` | 13 054 (437 flops) | 141 767 | 4 | ≈ 571 000 |
+| `pe_fifo` (8 × 32) | — | 27 950 | 4 | ≈ 112 000 |
+| `core` glue: config and global registers (1 465 flops), muxes, read mux | — | ≈ 138 000 (152 788 minus the 4-word token memories) | 1 | ≈ 138 000 |
+| **Total** | | | | **≈ 821 000** |
+
+That is **87 % of the 0.944 mm² left after the macros**, against the 65 % budget in T2 (≈ 613 000 µm²), before `host_spi` is added. **R-4 has bitten: about 210 000 µm² (25 %) has to go.**
+
+Where the engine's area goes (ablations, same flow):
+
+| Stubbed out | Engine area | Saved |
+|---|---|---|
+| nothing | 141 767 | — |
+| the 8-step CRC unroll (R13) | 94 774 | **46 993 (33 %)** |
+| the pin-window writer (OUT/SET/MOV pins, pindirs, side-set) | 131 626 | 10 141 (7 %) |
+| both | 84 044 | 57 723 (41 %) |
+
+Each CRC step selects the MSB tap from a variable-width register, re-applies the width mask and picks its data bit by variable index; the unroll repeats that 8 times. Levers, cheapest first:
+1. **CRC restructure, RTL only, same semantics:** keep the register left-aligned in MSB mode (fixed tap at bit 31, no per-step mask), align the poly once, pre-order the ≤ 8 data bits with one small shift. Lockstep proves equivalence.
+2. **Pin windows as rotate-and-mask:** one 32-bit rotate of the value and of the count mask instead of 19 variable-index muxes per call site.
+3. **Config storage:** PATMASK/PATVAL to 19 bits (104 flops); R-4's PERIOD 16 + 8.
+4. **Spec changes, if 1–3 fall short:** CRC at ≤ 4 or 1 bit per IN/OUT (R13), or FIFO 2 + 2 (R4).
+
+**After levers 1 and 2 (same flow, same day).** Both are done: one shared CRC instance (the IN and OUT paths used to have one each) on a left-aligned datapath, and rotate-and-mask pin windows. The lockstep suite still passes, plus a new randomized CRC test over every width, rule and shift source (`lockstep_crc_random`, which caught a deliberate bit-order mutant).
+
+| Block | Before (µm²) | After (µm²) |
+|---|---|---|
+| `engine` | 141 767 | ≈ 113 900 (−20 %) |
+| 4 × `engine` | ≈ 571 000 | ≈ 455 800 |
+| `pe_fifo` × 4 | ≈ 112 000 | ≈ 112 000 |
+| `core` glue | ≈ 138 000 | ≈ 138 000 |
+| **Total** | **≈ 821 000** | **≈ 706 000** (75 % of 0.944 mm²) |
+
+**Lever 3 (narrower config storage, regmap change).** PATMASK and PATVAL hold [18:0], one bit per GPIO; PERIOD is 16.8 fixed point (regmap.md, R12). Every protocol in the repo fits: the longest PERIOD is RC5 at 44 450 clks. Synthesized core: 720 343 → 707 013 µm² (−13 300), so the total is now **≈ 693 000 µm² (73 %)**, about 80 000 µm² over the 65 % budget.
+
+Is 65 % the right line? T2 marks it *assumed*: it is headroom for buffering, resizing, CTS and hold repair (typically +10–25 % on this number), for `host_spi`, and for routing around the macros. The real test is a trial hardening run of the core at its current size, which says whether more cuts (lever 4, a spec change) are needed at all.
+
+Timing (T1) is not measured yet: no static timing analyzer is installed locally. It comes with the first hardening run.
 
 The lockstep run found one reference-model bug: a stalled cycle reverted the R35 match stamp, contrary to isa.md §7 ("stalled or not"). The model was fixed to match the ISA; CAN, the only user, still passes.
 
@@ -290,7 +330,8 @@ The lockstep run found one reference-model bug: a stalled cycle reverted the R35
 
 ## Structural check
 
-`domains.py` has not been run because there is no RTL yet. Once RTL exists,
-run `python3 ~/.claude/skills/microarch/domains.py --top tt_um_protoemu -I rtl rtl/*.v --strict`.
+**`core` (2026-12-02):** `domains.py --strict` reports 1 domain (posedge `clk`), 0 crossings, 0 latches, 4 257 flip-flop bits. It ran on a wrapper that sets `IMEM_WORDS` = `DMEM_WORDS` = 4, because the full-depth flip-flop memories run the check out of memory (it was killed). The pads enter through `core`'s own 2-flop synchronizers, so the tool sees them as ordinary inputs of the one domain. `engine` alone: 1 domain, 437 flops, 0 latches.
+
+Once the top level exists, run `python3 ~/.claude/skills/microarch/domains.py --top tt_um_protoemu -I rtl rtl/*.v --strict`.
 It should report one domain (clk), 16 + 1 2FF crossings (inputs and reset),
 and no latches.

@@ -233,7 +233,7 @@ class Cfg:
     stuffctrl: int = 5
     patmask: int = 0
     patval: int = 0
-    period: int = 0              # R12: [31:8] INT, [7:0] FRAC
+    period: int = 0              # R12: [23:8] INT, [7:0] FRAC
 
     def g(self, reg: str, hi: int, lo: int) -> int:
         return (getattr(self, reg) >> lo) & _m(hi - lo + 1)
@@ -596,11 +596,11 @@ class System:
                     "R23: identical mode needs N >= 2 (N=1 stuffs forever)"
                 c.stuffctrl = v & 0x1F
             elif k == 10:
-                c.patmask = v
+                c.patmask = v & 0x7FFFF          # one bit per GPIO (regmap)
             elif k == 11:
-                c.patval = v
+                c.patval = v & 0x7FFFF
             elif k == 12:
-                c.period = v
+                c.period = v & 0xFFFFFF          # R12: 16.8 fixed point
             elif k == 13:
                 en.dptr, en.dend, en.dmem_fresh = v & 0x3FF, False, True
 

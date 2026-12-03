@@ -12,7 +12,12 @@
 // interface (docs/microarch.md §6).
 `default_nettype none
 
-module core (
+module core #(
+    // flip-flop memory depths; synthesis area runs set them small, since the
+    // chip uses SRAM macros (docs/microarch.md R-4)
+    parameter IMEM_WORDS = 256,
+    parameter DMEM_WORDS = 1024
+) (
     input  wire        clk,
     input  wire        rst_n,            // synchronous, from rst_sync (R1)
     // ---- pads (raw, before the 2-flop synchronizer)
@@ -69,13 +74,13 @@ module core (
     reg  [7:0]  c_crccfg   [0:N-1];
     reg  [31:0] c_crcpoly  [0:N-1];
     reg  [4:0]  c_stuffctl [0:N-1];
-    reg  [31:0] c_patmask  [0:N-1];
-    reg  [31:0] c_patval   [0:N-1];
-    reg  [31:0] c_period   [0:N-1];
+    reg  [18:0] c_patmask  [0:N-1];                    // one bit per GPIO (regmap)
+    reg  [18:0] c_patval   [0:N-1];
+    reg  [23:0] c_period   [0:N-1];                    // R12: 16.8 fixed point
 
     // ------------------------------------------------------------ memories (flip-flop option)
-    reg  [31:0] imem [0:255];
-    reg  [31:0] dmem [0:1023];
+    reg  [31:0] imem [0:IMEM_WORDS-1];
+    reg  [31:0] dmem [0:DMEM_WORDS-1];
 
     // ------------------------------------------------------------ host write decode
     wire        w_ctrl   = reg_we && reg_addr == 8'h00;
@@ -228,7 +233,7 @@ module core (
                 c_clkdiv[k] <= 32'h0001_0000; c_execctrl[k] <= 32'h0000_FF00;
                 c_shiftctl[k] <= 32'h0000_000C; c_pinctrl[k] <= 32'd0;
                 c_crccfg[k] <= 8'd0; c_crcpoly[k] <= 32'd0; c_stuffctl[k] <= 5'd5;
-                c_patmask[k] <= 32'd0; c_patval[k] <= 32'd0; c_period[k] <= 32'd0;
+                c_patmask[k] <= 19'd0; c_patval[k] <= 19'd0; c_period[k] <= 24'd0;
             end
         end else begin
             cycle <= cycle + 32'd1;
@@ -277,9 +282,9 @@ module core (
                 4'd6:  c_crccfg[w_e]   <= reg_wdata[7:0];
                 4'd7:  c_crcpoly[w_e]  <= reg_wdata;
                 4'd9:  c_stuffctl[w_e] <= reg_wdata[4:0];
-                4'd10: c_patmask[w_e]  <= reg_wdata;
-                4'd11: c_patval[w_e]   <= reg_wdata;
-                4'd12: c_period[w_e]   <= reg_wdata;
+                4'd10: c_patmask[w_e]  <= reg_wdata[18:0];
+                4'd11: c_patval[w_e]   <= reg_wdata[18:0];
+                4'd12: c_period[w_e]   <= reg_wdata[23:0];
                 default: ;                                   // PC, INSTR, CRCVAL, DPTR: engine
                 endcase
             end
@@ -332,9 +337,9 @@ module core (
             4'd7:  reg_rdata = c_crcpoly[r_e];
             4'd8:  reg_rdata = dcrc[r_e];
             4'd9:  reg_rdata = {27'd0, c_stuffctl[r_e]};
-            4'd10: reg_rdata = c_patmask[r_e];
-            4'd11: reg_rdata = c_patval[r_e];
-            4'd12: reg_rdata = c_period[r_e];
+            4'd10: reg_rdata = {13'd0, c_patmask[r_e]};
+            4'd11: reg_rdata = {13'd0, c_patval[r_e]};
+            4'd12: reg_rdata = {8'd0, c_period[r_e]};
             4'd13: reg_rdata = {22'd0, ddptr[r_e]};
             4'd14: reg_rdata = dmst[r_e];
             default: reg_rdata = 32'd0;

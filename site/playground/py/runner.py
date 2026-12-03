@@ -128,7 +128,7 @@ def run(cfg: dict) -> dict:
         h.load(0, prog, execctrl=int(pins.get("jmp_pin", 0)) << 16, shiftctrl=shiftctrl,
                pinctrl=pinctrl, clkdiv=ci << 16 | cf << 8)
         if "period" in cfg:
-            pi, pf = _fixed(float(cfg["period"]), 24)
+            pi, pf = _fixed(float(cfg["period"]), 16)   # R12: 16.8
             h.wr(ENG_BASE(0) + 12, pi << 8 | pf)
         h.wr(ENG_BASE(0) + 10, int(cfg.get("patmask", 0)))
         h.wr(ENG_BASE(0) + 11, int(cfg.get("patval", 0)))

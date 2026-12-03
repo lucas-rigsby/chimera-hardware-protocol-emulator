@@ -38,9 +38,9 @@ Owner code: 0 = none, 1–4 = engine 0–3. Codes 5–7 also mean none.
 | 7 | CRCPOLY | [31:0] | 0 |
 | 8 | CRCVAL | [31:0]; a write initializes it (masked to the width) | 0 |
 | 9 | STUFFCTRL | [3:0] N (2–8 in mode identical, 1–8 in mode ones; other values are R7 cases); [4] MODE (0 identical, 1 ones) | 0x00000005 |
-| 10 | PATMASK | [31:0] | 0 |
-| 11 | PATVAL | [31:0] | 0 |
-| 12 | PERIOD | [7:0] FRAC; [31:8] INT (R12, `wait deadline+`) | 0 |
+| 10 | PATMASK | [18:0], one bit per GPIO; [31:19] read as 0, writes ignored | 0 |
+| 11 | PATVAL | [18:0]; [31:19] read as 0, writes ignored | 0 |
+| 12 | PERIOD | [7:0] FRAC; [23:8] INT (R12, `wait deadline+`); [31:24] read as 0, writes ignored | 0 |
 | 13 | DPTR | [9:0]; a write clears DEND (R36) | 0 |
 | 14 | MSTAMP | [31:0] RO: CYCLE when the pattern match last began (R35, isa.md §7); writes ignored | 0 |
 | 15 | reserved | — | 0 |

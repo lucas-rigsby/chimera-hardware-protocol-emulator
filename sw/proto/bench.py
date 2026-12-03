@@ -61,7 +61,7 @@ def engine_regs(cfg: dict) -> dict:
         clkdiv=ci << 16 | cf << 8,
     )
     if "period" in cfg:
-        pi, pf = fixed(float(cfg["period"]), 24)
+        pi, pf = fixed(float(cfg["period"]), 16)        # R12: 16.8
         regs["period"] = pi << 8 | pf
     return regs
 
