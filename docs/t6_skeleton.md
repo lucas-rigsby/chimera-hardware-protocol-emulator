@@ -195,7 +195,8 @@ Slew/cap: the slow-corner STA reports 70 max-slew, 35 max-cap and 16
 max-fanout violations, all on the skeleton's shared high-fanout buses: one
 address and data bus drives all 10 macros, and the read mux has wide selects.
 The worst is 1.05 ns against the 0.75 ns limit. LibreLane reports them as
-warnings. Run 4 adds `RUN_POST_GRT_DESIGN_REPAIR` to fix them (see Status).
+warnings. Run 4 added `RUN_POST_GRT_DESIGN_REPAIR`, which only brought them to
+66 / 32 / 16. They are left as they are: this bus exists only in the skeleton.
 The real design has a separate bus per bank and does not share this net
 structure.
 
@@ -282,7 +283,30 @@ precheck and the gate-level test. Its `GDS_logs` artifact holds `runs/wokwi`.
 
 ## Status
 
-T6 is met on 2026-12-03, ahead of the 2026-12-15 gate. The flip-flop fallback
-(R3/R36) is not needed. Run 4 (`RUN_POST_GRT_DESIGN_REPAIR`, the netlist-safe
-fault test) is meant to clear the slew/cap warnings and get a fully green
-gate-level test. Its outcome is recorded below.
+**T6 is met on 2026-12-03**, ahead of the 2026-12-15 gate, so the flip-flop
+fallback (R3/R36) is not needed.
+
+Run 4 (commit `9a1580f` in the TT repo, Actions run 47198203271, 43 min) is
+fully green:
+
+- `gds` passes;
+- `precheck` passes all 10 checks;
+- `gl_test` passes 3 of 3 on the hardened netlist: write and read-back of
+  all 1280 words, the BIST, and the BIST catching a dead bank.
+
+Run 4's numbers match run 3's within noise:
+
+- setup WNS +6.58 / +10.97 / +12.43 ns (slow / typ / fast);
+- hold WNS +0.61 / +0.29 / +0.10 ns;
+- LVS clean, 0 routing DRC errors, 0 antenna violations, the same 292 waived
+  overlaps;
+- all VPWR and VGND shapes connected.
+
+Open points for the real design (not T6 blockers):
+
+- The power scheme (TT's stripe step) and the 64x16 macro are not
+  silicon-proven (R-2).
+- The macros' power is not part of the IR-drop analysis.
+- The final layout should keep every pin edge facing open space (problem 2):
+  this rules out the original "bank pair beside its engine" idea from
+  `docs/sram_integration.md` unless each pair still faces open space.
