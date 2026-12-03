@@ -1,6 +1,6 @@
 # T6 skeleton: all 10 SRAM macros on the 8x4 CMOS5L tile
 
-Status: **DRAFT, hardening in progress** (see "Status" at the end).
+Status: **T6 met.** The skeleton hardens through the Tiny Tapeout CMOS5L flow and passes precheck (run 3, 2026-12-03). See "Status" at the end.
 
 This is the schedule gate of spec T6 and the mitigation run for risks R-2 and
 R-8 in `docs/microarch.md`. It shows that all 10 SRAM macros of the design fit,
@@ -73,8 +73,10 @@ The official Tiny Tapeout flow now supports an 8x4 CMOS5L tile
 (`tt-support-tools` main, `tt_block_8x4_pgvdd.def`), so hardening runs in
 GitHub Actions with the template's workflows at tag `ttihp27a`:
 
-- GDS: `TinyTapeout/tt-gds-action@ttihp27a`, LibreLane 3.1.0.dev4 in its
-  container, PDK `ihp-sg13cmos5l` via ciel;
+- GDS: the steps of `TinyTapeout/tt-gds-action@ttihp27a` written out in the
+  repo's `gds.yaml` (with progress logging and an unconditional log upload),
+  LibreLane 3.1.0.dev4 in its container, PDK `ihp-sg13cmos5l` via ciel,
+  tt-support-tools pinned at `76fd03a5`;
 - precheck: `TinyTapeout/tt-gds-action/precheck@ttihp27a`, IHP-Open-PDK
   `89d42ee6d2fd9b50b86a1aada6fee6673c3e6008`;
 - the macro views and behavioral models are vendored from that same PDK commit.
@@ -82,7 +84,7 @@ GitHub Actions with the template's workflows at tag `ttihp27a`:
 The custom steps load as a LibreLane plugin from the repository root, both on
 the runner and inside the LibreLane container (it mounts the working directory
 and runs `python3 -m librelane`). PRISM hardens locally and publishes with
-`custom_gds`; this run uses the stock GDS action instead, which T3 allows.
+`custom_gds`; here LibreLane runs on the Actions runner instead, which T3 allows.
 
 ## Macro placement
 
@@ -94,23 +96,33 @@ pins sit at the top left (x 29.8-191.0).
 |----------|--------|--------|-------------|----------|
 | dmem0 | 3.36 | 3.78 | FS | top, y 195.12 |
 | dmem1 | 3.36 | 340.20 | N | bottom, y 340.20 |
-| imem0_lo / imem0_hi | 497.92 | 3.78 / 109.62 | FS / N | facing, 41.5 µm channel |
-| imem1_lo / imem1_hi | 497.92 | 215.46 / 321.30 | FS / N | facing |
-| imem2_lo / imem2_hi | 812.64 | 3.78 / 109.62 | FS / N | facing |
-| imem3_lo / imem3_hi | 812.64 | 215.46 / 321.30 | FS / N | facing |
+| imem0_lo / imem0_hi | 542.88 | 3.78 / 302.40 | FS / N | lo up (y 68.14), hi down (y 302.40) |
+| imem1_lo / imem1_hi | 812.64 | 3.78 / 302.40 | FS / N | same |
+| imem2_lo / imem2_hi | 1082.40 | 3.78 / 302.40 | FS / N | same |
+| imem3_lo / imem3_hi | 1352.16 | 3.78 / 302.40 | FS / N | same |
+
+![Run 3 layout](t6_skeleton_layout.jpg)
+
+The render (from the TT action) is drawn with y pointing down. The DMEM
+macros are at the left, the IMEM rows are on the right, the logic sits in the
+channel between them, and the upper half of the tile is free for the engines.
 
 Rules behind it:
 
-- Every x is 3.36 + 44.96k. The 1P macros' left-array power columns repeat
-  every 11.24 µm, a quarter of the 44.96 µm stripe pitch, so the tile's
-  VPWR/VGND pairs (2.1 µm wide, 3.52 µm apart) land on VDD!/VSS! column pairs.
+- Every x is 3.36 + 44.96k (the Jane Street FAQ prefers 3.36 + 11.24n; 44.96
+  is 4 × 11.24). The 1P macros' left-array power columns repeat every
+  11.24 µm, so the tile's VPWR/VGND pairs (2.1 µm wide, 3.52 µm apart) land on
+  VDD!/VSS! column pairs.
+- The IMEM x positions are the phase of that grid (k a multiple of 6) that puts
+  the most 64x16 pins on the 0.48 µm Metal2 track grid. 15 of its 43 pins are
+  off-grid at any x (the router reaches them anyway, as it does on the 512x32,
+  which has the same pin pattern). At k = 11 it is 23.
 - Macros sharing an x range are the same macro at the same x. The power
   stripes run the full core height, so a stripe on one macro's column must hit
   the same column in every macro it crosses.
-- Each IMEM bank's two macros face their pin edges across a channel, as PRISM
-  does with its two 512x32.
-- The top 320 µm (y > 386) and the right 670 µm (x > 1050) hold the logic and
-  the routes to the pins.
+- Every pin edge faces open space. Bank b's `_lo` macro (bottom row, pins up)
+  and `_hi` macro (second row, pins down) face a 234 µm channel that holds the
+  logic.
 
 Halos: 2.0 µm horizontal, 0.48 µm vertical. Routing obstructions on Metal2-4
 cover each macro except the 2.6 µm strip at its pin edge.
@@ -134,19 +146,128 @@ VDD!, VDDARRAY! and VSS! to VPWR and VGND for the netlist and LVS.
 - The SRAM LEFs have no antenna data. `Project.DiodesOnSramPins` puts one
   `sg13cmos5l_antennanp` on every SRAM input pin before global routing, and
   rule-based antenna repair stays on (`DRT_ANTENNA_REPAIR_ITERS` 6).
-- Magic DRC is off (it does not understand the SRAM bit cells); KLayout DRC
-  with the PDK's CMOS5L deck is on.
+- Magic DRC is off (it does not understand the SRAM bit cells). KLayout DRC
+  inside the flow is off too, as in the TT template; precheck runs the full
+  KLayout CMOS5L deck on the final GDS.
 - `ERROR_ON_ILLEGAL_OVERLAPS` 0: Magic extracts the SRAM from its LEF abstract,
   whose Metal4 OBS has a bar at the VDD!/VDDARRAY! break that VPWR stripes cross.
-  PRISM waived 22 such overlaps; the count here is in the results below.
+  PRISM waived 22 such overlaps; this design has 292, all at that break (see Results).
 
 ## Results
 
-_Filled in from the hardening runs._
+Run 3, `lucas-rigsby/tt-t6-sram-skeleton` commit `aa65448` (Actions run
+47142822342, 2026-12-03): the GDS job took 34 minutes, then precheck and the
+gate-level test ran. LibreLane 3.1.0.dev4, IHP-Open-PDK 89d42ee6,
+tt-support-tools 76fd03a5.
+
+**Flow:** completes with no errors. Detailed routing converges in 4
+iterations (116, 15, 8, 0 violations). LVS is clean (0 differences of any
+kind), with 0 antenna violations after routing.
+
+**Area** (die 1724.16 × 710.64 µm = 1.225 mm²)
+
+| Item | µm² | Share of core (1.208 mm²) |
+|------|-----|-----------------------------|
+| 10 macros | 281,363 | 23.3 % |
+| Standard cells (3008, incl. 540 diodes, 377 hold buffers) | 39,338 | 3.3 % |
+| Utilization reported by the flow | | 26.5 % |
+
+The skeleton logic is 230 flip-flops and about 1,500 gates. About 70 % of the
+core is still free for the engines, host interface and DMEM logic, but the
+free area is the upper half and the strips between the macros, not one block.
+
+**Timing** at `CLOCK_PERIOD` 18 ns (55 MHz, the T1 synthesis target):
+
+| Corner | Setup WNS | Hold WNS |
+|--------|-----------|----------|
+| nom_slow_1p08V_125C | +6.60 ns | +0.61 ns |
+| nom_typ_1p20V_25C | +10.97 ns | +0.26 ns |
+| nom_fast_1p32V_m40C (macro libs at −55 °C) | +12.44 ns | +0.08 ns |
+
+The worst setup path at the slow corner is the BIST compare: `dmem0`
+`A_DOUT` arrives at 7.67 ns (0.82 ns clock latency plus 6.84 ns clock-to-out),
+then goes through the 6:1 × 32-bit read mux and the 32-bit compare into the fail
+flag, with 6.6 ns to spare. The 64x16 IMEM clock-to-out is about 1.5 ns shorter
+(5.3 ns in its .lib). For T1 this means: an SRAM read plus about 4 ns of
+logic leaves about 6.6 ns at 55 MHz, or about 8.8 ns at 50 MHz.
+
+Slew/cap: the slow-corner STA reports 70 max-slew, 35 max-cap and 16
+max-fanout violations, all on the skeleton's shared high-fanout buses: one
+address and data bus drives all 10 macros, and the read mux has wide selects.
+The worst is 1.05 ns against the 0.75 ns limit. LibreLane reports them as
+warnings. Run 4 adds `RUN_POST_GRT_DESIGN_REPAIR` to fix them (see Status).
+The real design has a separate bus per bank and does not share this net
+structure.
+
+**Power grid** (`58-openroad-irdropreport/irdrop.rpt`): "All shapes on net
+VPWR are connected", likewise for VGND. The worst IR drop is 0.3 mV, but that
+analysis carries only standard-cell power, not the macros'. The stripe step
+log shows each 64x16 getting 11 VPWR and 11 VGND stripes (array L 4 pairs,
+band 2, array R 5) and each 512x32 getting 19 and 19.
+
+**Illegal overlaps:** 292, waived with `ERROR_ON_ILLEGAL_OVERLAPS` 0. All
+292 are in the five y bands where VPWR stripes cross the macros' LEF Metal4
+obstruction bar at the VDD!/VDDARRAY! break: one band per IMEM row and one per
+DMEM. That is the same case as PRISM's 22 for two 512x32. The GDS has no metal
+there, and precheck DRC and LVS are clean.
+
+**Precheck** (`precheck_reports/results.md`): all pass. That covers KLayout
+SG13CMOS5L DRC, pin label overlapping drawing, zero area, KLayout checks, pin
+check, boundary, layer check (it accepts the SRAM layers), cell names, analog
+pins and Verilog syntax.
+
+**Gate-level test:** on the hardened netlist with the SRAM behavioral models,
+the full write and read-back of all 1280 words and the BIST pass. The third
+test (fault injection) failed in run 3 only because it forced the RTL net
+`dout2`, which the netlist does not have. It now forces the macros' `A_DOUT`
+ports.
 
 ## Problems hit
 
-_Filled in from the hardening runs._
+1. **First Actions run: no visibility.** The stock action ran the hardening
+   step for 4.5 h without a visible log. A job that hits the 6-hour limit skips
+   the log upload, so the run was canceled. The workflow now spells out the
+   action's steps with a 300-minute limit on hardening, a progress print every
+   5 minutes, per-step timing and an unconditional log upload.
+2. **Detailed routing never converged (run 2).** The first layout had two
+   columns of four IMEM macros, each bank's pair facing across a 41 µm
+   channel. Every step up to routing took 2 minutes; detailed routing then
+   swung between 1,200 and 6,000 Metal2/Metal3 shorts for 5.7 h. The 86 pins
+   per channel could only escape sideways (Metal2-4 are blocked over the
+   macros) into a 78 µm gap shared by both columns. Fix: the two-row layout
+   above, with every pin edge facing open space. Detailed routing is now also
+   capped at 40 iterations with a DRC report every 4, so a bad layout fails
+   inside the job limit.
+3. **"No pins on routing grid" (DRT-0418).** 15 to 23 pins per 64x16,
+   depending on its x phase. These are warnings, not a blocker: the router
+   reaches the pins off-grid. The x phase with the fewest off-grid pins was
+   chosen.
+4. **KLayout DRC inside the flow** was turned off (`RUN_KLAYOUT_DRC` 0, the TT
+   template default) after run 1, on the guess that it caused the stall. Run
+   2 showed the stall was detailed routing, so it can be turned back on if
+   in-flow DRC is wanted. Precheck runs the full CMOS5L DRC on the final GDS
+   either way.
+5. **Ciel's CMOS5L PDK and the SRAM symlink.** `sg13cmos5l_sram` is a
+   symlink to `sg13g2_sram` in IHP-Open-PDK, and run 2 showed ciel does
+   download `sg13cmos5l_sram.tar.zst`. To stay independent of that, the macro
+   views are vendored in `macros/` from the same commit.
+6. **Pushes to the TT repo time out client-side.** The update still lands;
+   check with `git fetch` before retrying.
+
+## Power-stripe step: which and why
+
+The flow uses Tiny Tapeout's official `Project.ExtendPowerStripes`
+(`librelane_plugin_sram_pdn.py` and `odb_stripes.py`, unmodified from
+`TinyTapeout/ttihp-cmos5l-sram-example` 15ac9bc8), as the Jane Street FAQ
+recommends. Run 1 used PRISM's copy. TT's `odb_stripes.py` is byte-for-byte
+PRISM's, apart from an attribution header, and its `pdn_cfg.tcl` matches ours.
+So the switch changed only the pin-face margin, from PRISM's 0 to the step's
+default of 3 µm, and run 3 uses the official step. TT calls this power scheme
+experimental, not yet silicon-proven; the 64x16 macro itself is not
+silicon-proven either (R-2). Two PRISM additions stay, in
+`librelane_plugin_t6.py`: one antenna diode on every SRAM input pin (the SRAM
+LEFs carry no gate-area data, so the rule-based repair cannot protect those
+nets) and the netgen fix for `\VDD!`-style pin names in the LVS JSON.
 
 ## Reproduce
 
@@ -161,4 +282,7 @@ precheck and the gate-level test. Its `GDS_logs` artifact holds `runs/wokwi`.
 
 ## Status
 
-Hardening in progress.
+T6 is met on 2026-12-03, ahead of the 2026-12-15 gate. The flip-flop fallback
+(R3/R36) is not needed. Run 4 (`RUN_POST_GRT_DESIGN_REPAIR`, the netlist-safe
+fault test) is meant to clear the slew/cap warnings and get a fully green
+gate-level test. Its outcome is recorded below.
