@@ -969,8 +969,9 @@ class System:
 
         if stall:
             # Nothing but side-set, IRQ-wait arming and its first set takes effect.
+            # isa §7: the R35 match stamp runs "stalled or not", so it is kept too.
             keep = dict(div_cnt=en.div_cnt, div_acc=en.div_acc, step_pending=en.step_pending,
-                        irq_wait_armed=en.irq_wait_armed)
+                        irq_wait_armed=en.irq_wait_armed, mstamp=en.mstamp, mprev=en.mprev)
             for f in fields(Engine):
                 if f.name != "cfg":
                     setattr(en, f.name, getattr(old, f.name))

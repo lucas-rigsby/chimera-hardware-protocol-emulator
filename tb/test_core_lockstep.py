@@ -1,0 +1,341 @@
+"""cocotb: rtl/core.v in cycle-exact lockstep with the reference model (R33).
+
+Every cycle the same host operations and pad levels go to the RTL and to
+sw/iss's System, and after the clock edge every architectural register of all
+four engines, the IRQ flags, FIFO levels, sticky flags, the registered pins and
+HOST_IRQ must match. The first mismatch fails the test with the cycle, engine,
+field and both values.
+
+Stimulus comes from the reference model's own generators (rand_word,
+rand_engine_cfg, boundary_engine_cfgs), so the lockstep covers the same space as
+the model's sweep.
+"""
+import random
+import sys
+from pathlib import Path
+
+import cocotb
+from cocotb.clock import Clock
+from cocotb.triggers import FallingEdge, ReadOnly, RisingEdge
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sw"))
+from asm.asm import assemble  # noqa: E402
+from iss.iss import (DIRECTED, ENG_BASE, System, boundary_engine_cfgs,  # noqa: E402
+                     rand_engine_cfg, rand_word)
+from iss_trace import record, to_cycles  # noqa: E402
+
+# (RTL register in u_eng, ISS Engine field, width mask)
+FIELDS = [
+    ("r_en", "enabled", 1), ("r_pc", "pc", 0xFF), ("r_x", "x", None), ("r_y", "y", None),
+    ("r_isr", "isr", None), ("r_osr", "osr", None), ("r_isr_cnt", "isr_count", None),
+    ("r_osr_cnt", "osr_count", None), ("r_dl", "dl", None), ("r_pacc", "pacc", None),
+    ("r_stamp", "stamp", None), ("r_snap", "snap", None), ("r_mstamp", "mstamp", None),
+    ("r_mprev", "mprev", 1), ("r_dptr", "dptr", None), ("r_dend", "dend", 1),
+    ("r_crc", "crc", None), ("r_delay", "delay_cnt", None), ("r_stalled", "stalled", 1),
+    ("r_irqarm", "irq_wait_armed", 1), ("r_xpend", "exec_pending", 1),
+    ("r_xhost", "exec_from_host", 1), ("r_steppend", "step_pending", 1),
+    ("r_timeout", "timeout", 1), ("r_stufferr", "stufferr", 1), ("r_stuffed", "stuffed", 1),
+    ("r_stuffen", "stuff_en", None), ("r_txrun", "tx_run", None), ("r_rxrun", "rx_run", None),
+    ("r_txlast", "tx_last", 1), ("r_rxlast", "rx_last", 1),
+    ("r_pin", "pin_out", 0x7FFFF), ("r_oe", "pin_oe", 0x7FFFF),
+    ("r_divcnt", "div_cnt", None), ("r_divacc", "div_acc", None),
+]
+
+
+class Twin:
+    """Drives the RTL core and the ISS System with identical stimulus."""
+
+    def __init__(self, dut):
+        self.dut = dut
+        self.s = System()
+        self.n = 0
+        self.eng = [dut.g_eng[e].u_eng for e in range(4)]
+
+    async def start(self):
+        await FallingEdge(self.dut.clk)                  # clock started by the test
+        self._idle()
+        self.dut.rst_n.value = 0
+        for _ in range(3):
+            await RisingEdge(self.dut.clk)
+        await FallingEdge(self.dut.clk)
+        self.dut.rst_n.value = 1
+
+    def _idle(self):
+        d = self.dut
+        for sig in ("reg_we", "imem_we", "imem_re", "dmem_hwe", "dmem_hre", "h_txpush", "h_rxpop"):
+            getattr(d, sig).value = 0
+        d.reg_addr.value = 0
+        d.reg_wdata.value = 0
+        d.imem_addr.value = 0
+        d.imem_wdata.value = 0
+        d.dmem_haddr.value = 0
+        d.dmem_hwdata.value = 0
+        d.h_txpush_e.value = 0
+        d.h_txpush_data.value = 0
+        d.h_rxpop_e.value = 0
+
+    async def cycle(self, pad=0, wr=None, imem=None, push=None, pop=None, dmem=None, rd=None,
+                    rimem=None, rdmem=None):
+        """One clk. wr=(addr, value), imem=(addr, word), push=(e, word), pop=e,
+        dmem=(addr, word), rd=addr (checks the register read mux this cycle)."""
+        d, s = self.dut, self.s
+        if self.n:
+            await FallingEdge(d.clk)
+        self._idle()
+        d.pad_in.value = pad
+        if wr is not None:
+            d.reg_we.value, d.reg_addr.value, d.reg_wdata.value = 1, wr[0], wr[1]
+            s.host_write_reg(*wr)
+        elif rd is not None:
+            d.reg_addr.value = rd
+        if imem is not None:
+            d.imem_we.value, d.imem_addr.value, d.imem_wdata.value = 1, imem[0], imem[1]
+            s.host_write_imem(*imem)
+        if rimem is not None:
+            d.imem_re.value, d.imem_addr.value = 1, rimem
+            s.host_read_imem(rimem)
+        if rdmem is not None:
+            d.dmem_hre.value, d.dmem_haddr.value = 1, rdmem
+            s.host_read_dmem(rdmem)
+        if push is not None:
+            d.h_txpush.value, d.h_txpush_e.value, d.h_txpush_data.value = 1, push[0], push[1]
+            s.host_tx_push(*push)
+        got = want = None
+        if pop is not None:
+            d.h_rxpop.value, d.h_rxpop_e.value = 1, pop
+            got = s.host_rx_pop(pop)
+        if dmem is not None:
+            d.dmem_hwe.value, d.dmem_haddr.value, d.dmem_hwdata.value = 1, dmem[0], dmem[1]
+            s.host_write_dmem(*dmem)
+        if rd is not None and wr is None:
+            want = s.host_read_reg(rd)
+        if got is not None or want is not None:
+            await ReadOnly()                             # all drives are done: check reads
+            if got is not None:
+                assert int(d.h_rxpop_data.value) == got, f"cycle {s.cycle}: RX_POP data"
+            if want is not None:
+                assert int(d.reg_rdata.value) == want, (f"cycle {s.cycle}: read 0x{rd:02x} "
+                    f"rtl 0x{int(d.reg_rdata.value):08x} iss 0x{want:08x}")
+        self.prev = [(en.pc, en.exec_pending, en.exec_word, en.delay_cnt) for en in s.eng]
+        out = s.step(ui_in=((pad >> 14) & 0x1F) << 3, uio_in=pad & 0xFF)
+        await RisingEdge(d.clk)
+        await ReadOnly()
+        self.n += 1
+        self.check(out)
+        return out
+
+    def check(self, out):
+        d, s = self.dut, self.s
+        for e, u in enumerate(self.eng):
+            en = s.eng[e]
+            for rtl, iss, mask in FIELDS:
+                a = int(getattr(u, rtl).value)
+                b = int(getattr(en, iss))
+                if mask:
+                    b &= mask
+                if a != b:
+                    pc, xp, xw, dly = self.prev[e]
+                    word = xw if xp else s.imem[pc]
+                    raise AssertionError(
+                        f"cycle {s.cycle}: engine {e} {iss}: rtl {a:#x} iss {b:#x}; "
+                        f"last issue pc {pc} word {word:#010x} (exec {xp}, delay {dly}), "
+                        f"cfg shiftctrl {en.cfg.shiftctrl:#x}")
+        assert int(d.cycle.value) == s.cycle, "CYCLE"
+        assert int(d.irq_flags.value) == s.irq_flags, f"cycle {s.cycle}: irq_flags"
+        for e in range(4):
+            assert int(d.g_eng[e].u_fifo.tx_level.value) == s.tx[e].level, f"cycle {s.cycle}: tx{e} level"
+            assert int(d.g_eng[e].u_fifo.rx_level.value) == s.rx[e].level, f"cycle {s.cycle}: rx{e} level"
+        assert int(d.txovf.value) == s.txovf and int(d.rxunf.value) == s.rxunf, "sticky TX/RX flags"
+        assert int(d.rxovf_q.value) == s.rxovf, f"cycle {s.cycle}: RXOVF"
+        assert int(d.gpio_out.value) == s.out_q and int(d.gpio_oe.value) == s.oe_q, \
+            f"cycle {s.cycle}: pins rtl {int(d.gpio_out.value):#x}/{int(d.gpio_oe.value):#x} " \
+            f"iss {s.out_q:#x}/{s.oe_q:#x}"
+        assert int(d.host_irq.value) == s.host_irq_q, f"cycle {s.cycle}: HOST_IRQ"
+
+    # -------------------------------------------------------- helpers
+    async def wr(self, addr, value, **kw):
+        await self.cycle(wr=(addr, value), **kw)
+
+    async def load(self, e, words, origin, cfg):
+        for i, w in enumerate(words):
+            await self.cycle(imem=(origin + i, w))
+        for k, name in ((0, "clkdiv"), (1, "execctrl"), (2, "shiftctrl"), (3, "pinctrl"),
+                        (6, "crccfg"), (7, "crcpoly"), (9, "stuffctrl"), (10, "patmask"),
+                        (11, "patval"), (12, "period")):
+            if name in cfg:
+                await self.wr(ENG_BASE(e) + k, cfg[name])
+        await self.wr(ENG_BASE(e) + 4, cfg.get("pc", origin))
+
+
+def program(rng, e, size, **kw):
+    lo, hi = 64 * e, 64 * e + size - 1
+    return [rand_word(rng, lo, hi, side_bits=1, allow_pc=False, **kw) for _ in range(size)], lo, hi
+
+
+async def random_system(dut, seed, cycles, n_eng=4, stuff_bias=False, boundary=None):
+    rng = random.Random(seed)
+    t = Twin(dut)
+    await t.start()
+    engines = rng.sample(range(4), n_eng)
+    own = {}
+    for e in engines:
+        size = rng.randint(8, 40)
+        words, lo, hi = program(rng, e, size, stuff_bias=stuff_bias)
+        cfg = rand_engine_cfg(rng, lo, hi)
+        if boundary:
+            cfg.update({k: v for k, v in boundary.items() if k != "note"})
+            if "execctrl" in boundary:     # keep wrap inside the program
+                cfg["execctrl"] = (boundary["execctrl"] & ~0xFFFF) | lo | hi << 8
+        cfg["execctrl"] = (cfg["execctrl"] & ~0xFFFF) | lo | hi << 8
+        cfg["period"] = rng.choice([0, 3 << 8, (rng.randint(1, 40) << 8) | rng.randrange(256)])
+        await t.load(e, words, lo, cfg)
+        for p in range(19):
+            if rng.random() < 0.3:
+                own[p] = e
+    w0 = sum((own[p] + 1) << (3 * p) for p in own if p < 10)
+    w1 = sum((own[p] + 1) << (3 * (p - 10)) for p in own if p >= 10)
+    await t.wr(0x06, w0)
+    await t.wr(0x07, w1)
+    await t.wr(0x03, rng.getrandbits(8) << 8 | rng.getrandbits(4) << 16 | rng.getrandbits(4) << 20)
+    for e in engines:
+        for _ in range(rng.randint(0, 4)):
+            await t.cycle(push=(e, rng.getrandbits(32)))
+    await t.wr(0x00, sum(1 << e for e in engines))
+    pad = 0
+    for c in range(cycles):
+        if rng.random() < 0.05:
+            pad = rng.getrandbits(19) & ~(0x3F << 8)       # GPIO8-13 have no input pad
+        kw = {}
+        r = rng.random()
+        e = rng.choice(engines)
+        if r < 0.04:
+            kw["push"] = (e, rng.getrandbits(32))
+        elif r < 0.08:
+            kw["pop"] = e
+        elif r < 0.10:
+            kw["rd"] = rng.choice([0x00, 0x01, 0x02, 0x03, 0x04, 0x05, ENG_BASE(e) + 4,
+                                   ENG_BASE(e) + 8, 0x50 + 8 * e + rng.randrange(8)])
+        elif r < 0.11:
+            kw["wr"] = (0x01, rng.getrandbits(12))       # W1C sticky flags
+        elif r < 0.12:
+            kw["wr"] = (0x03, rng.getrandbits(8) | rng.getrandbits(8) << 8)
+        await t.cycle(pad=pad, **kw)
+    return t
+
+
+def clock(dut):
+    cocotb.start_soon(Clock(dut.clk, 20, unit="ns").start())   # cancelled at test end
+
+
+@cocotb.test()
+async def lockstep_directed_basics(dut):
+    """A hand-written program touching JMP/SET/OUT/IN/PUSH/PULL/WAIT/IRQ/side-set,
+    the v4 deadline rule, jmp stuffed and the match stamp."""
+    clock(dut)
+    t = Twin(dut)
+    await t.start()
+    src = """
+    .side_set 1 opt
+        set x, 50000
+        mov deadline, null
+        set stuff, 5
+    loop:
+        pull noblock
+        out pins, 1        side 1
+        jmp stuffed, st
+        in pins, 1
+        push iffull noblock
+        wait 1 deadline
+        out deadline, 4
+        jmp x--, loop
+    st: irq set 3
+        mov y, since
+        jmp loop
+    """
+    p = assemble(src)
+    await t.load(0, p.words, 0, dict(execctrl=p.wrap_bottom | 11 << 8 | 1 << 21 | 1 << 24,
+                                     shiftctrl=0x0F | 8 << 4, pinctrl=8 | 1 << 5 | 9 << 25,
+                                     patmask=1, patval=1, period=7 << 8))
+    await t.wr(0x06, 0)
+    await t.wr(0x07, 0)
+    for w in (0, 0xFFFF_FFFF, 0x1234_5678):
+        await t.cycle(push=(0, w))
+    await t.wr(0x00, 1)
+    for c in range(600):
+        await t.cycle(pad=(c // 37) & 1)
+
+
+@cocotb.test()
+async def lockstep_random_systems(dut):
+    """Random legal programs on all four engines (rand_word), random config
+    (rand_engine_cfg), random pads, host pushes/pops/reads."""
+    clock(dut)
+    for seed in range(6):
+        await random_system(dut, seed, 1500)
+
+
+@cocotb.test()
+async def lockstep_stuffing_bias(dut):
+    """Random programs biased to 1-bit pin shifts with stuffing on (R23, v4 STUFFED)."""
+    clock(dut)
+    for seed in range(100, 104):
+        await random_system(dut, seed, 1500, stuff_bias=True)
+
+
+@cocotb.test()
+async def lockstep_boundary_configs(dut):
+    """Every boundary config from the model's list (thresholds, windows at 31,
+    side-set limits, stuff N limits, dividers)."""
+    clock(dut)
+    for i, b in enumerate(boundary_engine_cfgs()):
+        await random_system(dut, 200 + i, 600, n_eng=2, boundary=b)
+
+
+async def replay(dut, trace, label):
+    t = Twin(dut)
+    await t.start()
+    for kw in to_cycles(trace):
+        await t.cycle(**kw)
+    dut._log.info(f"{label}: {len(trace)} cycles in lockstep")
+
+
+@cocotb.test()
+async def lockstep_replay_directed(dut):
+    """R33: every spec example in the model's DIRECTED list (R1-R37: CRC, DMEM,
+    chaining, EXEC/INSTR, STEP, loopback, record/replay) replayed on the RTL."""
+    clock(dut)
+    for fn, want, why in DIRECTED:
+        got, traces = record(fn)
+        assert got == want, f"model: {why}"
+        for tr in traces:
+            await replay(dut, tr, why)
+
+
+# One reference-model run per claimed protocol (R15-R32), replayed on the RTL.
+PROTOCOLS = [
+    ("test_corpus", "test_uart_tx_115200", {}, "R15 UART TX"),
+    ("test_corpus", "test_uart_rx_115200", {}, "R15 UART RX"),
+    ("test_corpus", "test_spi_controller_mode0", {}, "R16 SPI controller"),
+    ("test_serial", "test_spi_target_mode3_example", {}, "R17 SPI target"),
+    ("test_corpus", "test_i2c_controller_write_100k", {}, "R18 I2C controller"),
+    ("test_serial", "test_i2c_target_read_and_wrong_address", {"hz": 400_000}, "R19 I2C target"),
+    ("test_debug", "test_jtag_reset_idcode", {}, "R28 JTAG"),
+    ("test_debug", "test_swd_dpidr_read", {}, "R29 SWD"),
+    ("test_ps2", "test_ps2_device_spec_example", {}, "R30 PS/2 device"),
+    ("test_ps2", "test_ps2_host_receive_spec_example", {"freq": 16_700}, "R31 PS/2 host"),
+    ("test_can", "test_can_r32_example", {}, "R32 CAN"),
+]
+
+
+@cocotb.test()
+async def lockstep_replay_protocols(dut):
+    """R33: each claimed protocol's sigrok-refereed model run, replayed on the RTL
+    with every engine register, FIFO level, IRQ flag and pin compared per cycle."""
+    import importlib
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sw" / "protocols"))
+    clock(dut)
+    for mod, fn, kw, label in PROTOCOLS:
+        m = importlib.import_module(mod)
+        _, traces = record(getattr(m, fn), **kw)        # the model test itself must pass
+        for tr in traces:
+            await replay(dut, tr, label)

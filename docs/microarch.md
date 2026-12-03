@@ -262,6 +262,24 @@ The design has no other crossings.
 | R-6 | **Multi-pin sampling skew (R24, R27).** Independently synchronized pins can appear one clk apart. | Document it in docs/isa.md. Protocol programs confirm patterns by re-checking after 1 slot where it matters (e.g. I2C START). Each protocol model randomizes edge phase, so the tests exercise this. |
 | R-7 | **Verification of cycle-exact lockstep (R33).** The ISS must model slot_en, stalls, side-set-on-stall, EXEC, INSTR/STEP, and the FIFO and IRQ arbitration rules exactly as written here. | Write the ISS from this document. Any RTL/ISS mismatch is resolved by changing this document first. |
 
+## Implementation status (2026-12-02)
+
+| Block | File | State |
+|-------|------|-------|
+| `engine` | `rtl/engine.v` | ISA v4 plus the R35 match stamp, complete. One always block mirrors `System._eval_engine` / `_execute` rule for rule. Pin state is 19 bits (GPIO 19–31 do not exist). The divider counter is 17 bits so INT = 0 behaves as 65536 exactly. |
+| `core` | `rtl/core.v` | 4 engines, FIFOs, IRQ flags, sticky flags, register file and read mux, GPIO owner mux, output flops, loopback, input synchronizers, cycle counter. IMEM and DMEM are the flip-flop build option (combinational read of IMEM[pc] and DMEM[DPTR]); the SRAM wrappers come next and keep this interface. |
+| `host_spi`, top level | — | not started |
+
+**Verification (R33).** `tb/test_core_lockstep.py` runs `core` in lockstep with `sw/iss`: after every clk edge it compares 35 registers in each of the 4 engines, the FIFO levels, IRQ flags, sticky flags, registered pins and HOST_IRQ.
+- Random legal programs on all engines (the model's `rand_word`, `rand_engine_cfg`), a stuffing-biased set, and every config in `boundary_engine_cfgs`.
+- `tb/iss_trace.py` records any model run (host operations and pad levels per cycle) and replays it into the RTL. All 20 spec examples in `DIRECTED` pass this way: CRC, DMEM, chaining, EXEC/INSTR, STEP, loopback, record/replay.
+- One sigrok-refereed run per claimed protocol (R15–R19, R28–R32) also passes in lockstep, about 320 000 cycles.
+- Three deliberate RTL bugs (deadline arming, `jmp stuffed`, wrap) each made the suite fail.
+
+**First size numbers** (generic Yosys synthesis, no cell library): 437 flops per engine, against the 606 estimated in R-4. About 18 000 two-input gates per engine, before mapping to the IHP library's complex cells. That is heavier than R-4 assumed, so the first synthesis with the sg13cmos5l library is the next area check.
+
+The lockstep run found one reference-model bug: a stalled cycle reverted the R35 match stamp, contrary to isa.md §7 ("stalled or not"). The model was fixed to match the ISA; CAN, the only user, still passes.
+
 ## Spec issues found (resolved 2026-12-01)
 
 1. **R10 off by one.** The spec now says an input captured by the first
