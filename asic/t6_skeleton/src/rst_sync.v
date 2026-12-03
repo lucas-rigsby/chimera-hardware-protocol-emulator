@@ -1,0 +1,1 @@
+../../../rtl/sync/rst_sync.v
