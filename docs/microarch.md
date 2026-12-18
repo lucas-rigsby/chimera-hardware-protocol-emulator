@@ -162,31 +162,50 @@ which can't be observed once the pointers are reset, or the SRAM.
 ```mermaid
 stateDiagram-v2
   [*] --> IDLE
-  IDLE --> CMD: CS_n falls
-  CMD --> ADDR: byte = 01/02/03/04
-  CMD --> DATA: byte = 1x (TX_PUSH)
-  CMD --> DUMMY: byte = 2x (RX_POP)
+  IDLE --> CMD: CS_n low
+  CMD --> ADDR: byte = 01..06
+  CMD --> WDATA: byte = 10..13 (TX_PUSH)
+  CMD --> DUMMY: byte = 20..23 (RX_POP)
   CMD --> IGNORE: other byte
-  ADDR --> DATA: WRITE_REG / WRITE_IMEM
-  ADDR --> DUMMY: READ_REG / READ_IMEM
-  DUMMY --> DATA: 8 bits
-  DATA --> DATA: every 32 bits = one word (auto-increment)
+  ADDR --> ADDR: DMEM high byte
+  ADDR --> WDATA: WRITE_REG / _IMEM / _DMEM
+  ADDR --> DUMMY: READ_REG / _IMEM / _DMEM
+  DUMMY --> RDATA: 8 bits
+  WDATA --> WDATA: every 32 bits = one word
+  RDATA --> RDATA: every 32 bits = one word
   IGNORE --> IGNORE
   note right of IGNORE: any state goes to IDLE when CS_n rises
 ```
 
-- **Encoding:** 3-bit binary, IDLE = 0. Six states are used. The two unused
-  codes go to IGNORE, so a bad state discards the rest of the transaction and
-  CS_n rising always recovers to IDLE.
+- **Encoding:** 3-bit binary, IDLE = 0. Seven states are used. The unused
+  code does nothing until CS_n rises, like IGNORE, so CS_n rising always
+  recovers to IDLE.
 - **Reset state:** IDLE.
-- **Partial words:** a partial word at CS_n rise is dropped (R2). The word
-  register's valid flag clears on CS_n rise.
+- **Synchronizers:** SCK through 3 flops (the third for edge detection),
+  CS_n and MOSI through 2. CS_n is used as a level.
+- **Addresses** increment after every complete word for REG, IMEM and DMEM
+  (10 bits). R2 states the increment for REG and IMEM; DMEM does the same.
+- **Partial words:** a partial word at CS_n rise is dropped (R2).
 - **Write actions** fire one cycle after the 32nd bit of a word: reg write,
-  IMEM write (bank port taken for 1 cycle), or TX FIFO push (on full: drop and
-  set TXOVF).
-- **Read actions:** the read data is loaded into the MISO shift register at
-  the word boundary. For RX_POP, a word is popped at that boundary, or 0 is
-  returned and RXUNF set if the FIFO is empty.
+  IMEM or DMEM write (bank port taken for 1 cycle), or TX FIFO push (on full:
+  drop and set TXOVF). The address steps in the cycle after the strobe.
+- **Read actions.** The word goes into the MISO shift register at the word
+  boundary (the SCK rising edge that completes the dummy byte or the previous
+  word). MISO is that register's MSB, a flop, so it changes 2–3 clk after the
+  SCK rising edge reaches the pad (40–60 ns, R2).
+  - READ_REG takes core's combinational `reg_rdata` at the boundary.
+  - READ_IMEM / READ_DMEM strobe the memory read at the SCK rising edge before
+    the boundary and capture the word the cycle after (one-cycle SRAM latency).
+  - RX_POP **peeks** at the FIFO head at the boundary (0 if empty) and
+    **commits** at the word's first SCK rising edge, when the host takes its
+    MSB: it pops the word, or, if the FIFO was empty at the peek, sets RXUNF
+    (`h_rxunf`) without popping.
+- **Read-ahead.** Every read ends with one more boundary after its last word,
+  because the FSM cannot know the host will raise CS_n. Its effects are
+  harmless: a READ_REG of the next address has no side effect (no register
+  has a read side effect), an RX_POP peek is never committed so no word is
+  lost, and core drops an IMEM/DMEM read of a bank whose owner engine is
+  enabled, so the read-ahead never takes an engine's port (§6).
 
 ### Engine issue control (`engine`)
 
@@ -239,10 +258,12 @@ The design has no other crossings.
 | engine ↔ imem | `fetch_addr[7:0]` is combinational in cycle k−1 and sampled at edge k. `instr` and `fetch_ok` are valid ≈ 5 ns into cycle k. `fetch_ok` = 1 if the bank at pc[7:6] is mapped to this engine and was not taken by the host at edge k. Engines do not issue when `fetch_ok` = 0. |
 | engine ↔ dmem | Each bank's port serves its DMEM_MAP owner, or the host while that owner is disabled (P15). A push drives `addr = DPTR`, `wdata = ISR`, `we` in its issue cycle. The engine keeps a 1-word prefetch buffer holding DMEM[DPTR]: after a pull it reads DPTR+1 in the same cycle, so back-to-back pulls never stall. In the cycle after a DPTR write, its own push, or a host access, the buffer is stale and is refilled, so a pull issued then waits one clk (R36 read clk). |
 | engine ← cycle_ctr | One shared 32-bit CYCLE, registered. "D reached", `in time` and `in delta` read it. "D reached" depends only on registers (CYCLE, D), so it is computed at the start of the cycle in parallel with the SRAM read and stays off the fetch-loop critical path. |
-| host ↔ imem | 1-cycle write or read strobe with addr and data. It takes the bank's port for that edge. Legal only while the bank's engine is disabled (R7). Read data is captured at the next edge. |
+| engine ↔ imem (SRAM) | Each bank's port reads its IMEM_MAP owner's `fetch_addr` (= next PC) at every edge, so `instr` = bank `dout` selected by pc[7:6] after the edge, one-cycle registered read. The map used is the one that holds after the edge (a same-edge IMEM_MAP write takes effect at once). |
+| host ↔ imem | 1-cycle write or read strobe with addr and data. It takes the bank's port for that edge. Legal only while the bank's engine is disabled (R7). Read data (`imem_rdata`) is valid in the cycle after the strobe. core **drops** a host read of a bank whose owner engine is enabled (no port taken, `fetch_ok` unaffected): host_spi's read-ahead (§4) would otherwise steal an engine's fetch. Writes are not filtered (R7). |
+| host ↔ dmem | Same rules as IMEM, per DMEM bank (DMEM_MAP). Each bank port serves, in priority order: the host; the owner engine's push write at DPTR; otherwise a read of the owner's next DPTR (`dmem_next`). The DMEM_FRESH and busy rules of R36 mean no write-to-read bypass is needed. Host reads of an enabled owner's bank are dropped as for IMEM. |
 | engine → fifo (push) | `push` with `data` in cycle k, accepted at edge k+1 when `!full`. The target is the engine's RX FIFO, or the next engine's TX FIFO when CHAIN[e] = 1. A blocking push stalls on full. A non-blocking push on full drops the word and sets RXOVF. |
 | fifo → engine (pull) | `pull` in cycle k with `!empty`. The head word is combinational and the pop happens at edge k+1. A blocking pull stalls on empty. A non-blocking pull copies X to OSR. |
-| host ↔ fifo | `push`/`pop` 1-cycle strobes from host_spi. Full and empty are checked in the same cycle. Overflow and underflow set sticky flags (R4). |
+| host ↔ fifo | `push`/`pop` 1-cycle strobes from host_spi. Full and empty are checked in the same cycle. Overflow sets TXOVF. RX_POP reads the head (`h_rxpop_data`, 0 if empty) and `h_rx_empty` at the peek, then sends either `h_rxpop` or `h_rxunf` (sets RXUNF, no pop) at the commit (§4). |
 | FIFO arbitration | Each FIFO end has one writer and one reader: the TX write end belongs to the host or the chained engine (R7 forbids both), the TX read end to the engine, the RX write end to the engine, and the RX read end to the host. So no FIFO end ever has two users in a cycle. |
 | reg bus | `we`/`re` are 1-cycle strobes with addr and wdata. `rdata` is combinational from csr and captured by host_spi at the next edge. Writes to engine config while the engine is enabled are R7-illegal, except CTRL, PC and INSTR. |
 | engine ↔ irq_flags | Each engine drives `set[7:0]` and `clr[7:0]` for one cycle. Next flag = (flag & ~(clr_eng \| clr_host)) \| set_eng, so **set wins** a same-cycle conflict. If several engines are waiting on a flag with clear-on-match, they all release in the same cycle (P8). |
@@ -262,19 +283,25 @@ The design has no other crossings.
 | R-6 | **Multi-pin sampling skew (R24, R27).** Independently synchronized pins can appear one clk apart. | Document it in docs/isa.md. Protocol programs confirm patterns by re-checking after 1 slot where it matters (e.g. I2C START). Each protocol model randomizes edge phase, so the tests exercise this. |
 | R-7 | **Verification of cycle-exact lockstep (R33).** The ISS must model slot_en, stalls, side-set-on-stall, EXEC, INSTR/STEP, and the FIFO and IRQ arbitration rules exactly as written here. | Write the ISS from this document. Any RTL/ISS mismatch is resolved by changing this document first. |
 
-## Implementation status (2026-12-02)
+## Implementation status (2026-12-04)
 
 | Block | File | State |
 |-------|------|-------|
 | `engine` | `rtl/engine.v` | ISA v4 plus the R35 match stamp, complete. One always block mirrors `System._eval_engine` / `_execute` rule for rule. Pin state is 19 bits (GPIO 19–31 do not exist). The divider counter is 17 bits so INT = 0 behaves as 65536 exactly. |
-| `core` | `rtl/core.v` | 4 engines, FIFOs, IRQ flags, sticky flags, register file and read mux, GPIO owner mux, output flops, loopback, input synchronizers, cycle counter. IMEM and DMEM are the flip-flop build option (combinational read of IMEM[pc] and DMEM[DPTR]); the SRAM wrappers come next and keep this interface. |
-| `host_spi`, top level | — | not started |
+| `core` | `rtl/core.v` | 4 engines, FIFOs, IRQ flags, sticky flags, register file and read mux, GPIO owner mux, output flops, loopback, input synchronizers, cycle counter. IMEM and DMEM through the wrappers below. |
+| `imem`, `imem_bank` | `rtl/imem.v`, `rtl/imem_bank.v` | 4 banks, each 2 × `RM_IHPSG13_1P_64x16_c2` (`FLOP_MEM` = 0) or a flip-flop array with the same registered read (`FLOP_MEM` = 1, the R3 build option). Per-bank port mux: host, else owner's fetch address. |
+| `dmem`, `dmem_bank` | `rtl/dmem.v`, `rtl/dmem_bank.v` | 2 banks, each one `RM_IHPSG13_1P_512x32_c2_bm_bist` (BM all ones, BIST off) or flip-flops. Port mux: host, push write, prefetch read. |
+| `host_spi` | `rtl/host_spi.v` | Complete (§4). |
+| top level | `rtl/tt_um_lucas_rigsby_protoemu.v` | `rst_sync`, `host_spi`, `core`; pinout as in spec.md. Hardening project in `asic/protoemu` (T6 floorplan). |
 
 **Verification (R33).** `tb/test_core_lockstep.py` runs `core` in lockstep with `sw/iss`: after every clk edge it compares 35 registers in each of the 4 engines, the FIFO levels, IRQ flags, sticky flags, registered pins and HOST_IRQ.
 - Random legal programs on all engines (the model's `rand_word`, `rand_engine_cfg`), a stuffing-biased set, and every config in `boundary_engine_cfgs`.
 - `tb/iss_trace.py` records any model run (host operations and pad levels per cycle) and replays it into the RTL. All 20 spec examples in `DIRECTED` pass this way: CRC, DMEM, chaining, EXEC/INSTR, STEP, loopback, record/replay.
 - One sigrok-refereed run per claimed protocol (R15–R19, R28–R32) also passes in lockstep, about 320 000 cycles.
 - Three deliberate RTL bugs (deadline arming, `jmp stuffed`, wrap) each made the suite fail.
+- The suite runs twice: `make core` on the IHP SRAM behavioral models (`-DSIM -DFUNCTIONAL`) and `make core_ff` on the flip-flop build option. `lockstep_host_memory` adds 300 random host IMEM/DMEM writes, reads and map changes, and the twin checks every host read word.
+- `tb/test_top.py` (`make top`) drives the chip only through its pins: a mode-0 SPI controller with 61 ns phases that checks MISO stays stable 38 ns after each SCK rise. A monitor mirrors every host strobe into the ISS, which runs in lockstep as above. Tests: registers, memories, the echo and blink programs with FIFOs, and random transactions. A bit-shift mutant in `host_spi` and a pop-on-empty mutant each made it fail.
+- `asic/protoemu/test` is the standalone pin-level test that the hardening project also runs at gate level.
 
 **First area numbers (2026-12-02).** Yosys 0.71 `synth` + ABC mapped to the IHP `sg13cmos5l_stdcell` slow-corner library (1.08 V, 125 °C; IHP-Open-PDK `2bbec755`. Tiny Tapeout precheck pins `89d42ee6` (`tt-gds-action` `precheck/action.yml`), whose standard-cell liberty files are byte-identical, so these numbers hold for it; its cell Verilog only adds optional power pins for gate-level simulation), before placement, buffering or CTS. Memories excluded: the chip uses SRAM macros.
 
@@ -316,7 +343,96 @@ Each CRC step selects the MSB tap from a variable-width register, re-applies the
 
 Is 65 % the right line? T2 marks it *assumed*: it is headroom for buffering, resizing, CTS and hold repair (typically +10–25 % on this number), for `host_spi`, and for routing around the macros. The real test is a trial hardening run of the core at its current size, which says whether more cuts (lever 4, a spec change) are needed at all.
 
-Timing (T1) is not measured yet: no static timing analyzer is installed locally. It comes with the first hardening run.
+**Whole chip (2026-12-04).** Same flow on `tt_um_lucas_rigsby_protoemu` with the SRAM wrappers, `host_spi` and `rst_sync`: **695 099 µm²**, 55 493 cells, macros excluded. That is 74 % of the 0.944 mm² left after the macros (by T6's measure the macros take 23.3 % of the 1.208 mm² core, leaving 0.927 mm², so 75 %). The token-sized flip-flop memories are gone, which offsets `host_spi`.
+
+**Trial hardening (2026-12-04), `asic/protoemu` on the T6 floorplan, private repo `tt-protoemu`.** It does not fit yet.
+
+| Run | Change | Result |
+|---|---|---|
+| 1 | — | Yosys check: the clocked block in `core.v` shared loop indices with combinational blocks (conflicting drivers). Fixed: the clocked block has its own. |
+| 2 | — | LibreLane's default `DELAY 4` ABC script ends in `buffer -c -N 8` plus upsizing: 1.29 mm² of cells (0.46 mm² of buffers), 157 % utilization, global placement refuses. |
+| 3 | `SYNTH_STRATEGY` = `AREA 0` | Synthesis 706 417 µm² (matches the local number). Global placement at 91.7 %. After CTS: 807 559 µm² of standard cells, **87 % of the ≈ 927 000 µm² left after the macros**, 87 000 µm² of it timing-repair buffers. Post-CTS repair then fails detailed placement (DPL-0036): no room. |
+| 4 | engine: one shared pin-window writer for PINS/PINDIRS and one for side-set, one DL adder, one IN/MOV source mux (−7 000 µm² per engine, lockstep unchanged); `MAX_FANOUT_CONSTRAINT` 16 | Synthesis 684 000 µm². After CTS: 780 192 µm² (84 %), still 83 000 µm² of repair buffers. Post-CTS setup repair: worst slack −11.7 → −3.7 ns, 340 endpoints left, worst paths from IMEM `A_DOUT` (the fetch loop, R-1). Hold repair: 3 988 endpoints under the 0.1 ns margin (plus 0.25 ns clock uncertainty), 4 261 hold buffers (+6.5 %), then detailed placement fails again. |
+| D | **diagnostic only** (TT repo branch `diag-2eng`): engines 2 and 3 replaced by a stub with all outputs 0, FIFOs kept | Synthesis 444 775 µm². Placement, CTS, repair and global routing complete at 62 % utilization (571 621 µm² of cells, 111 785 of them repair buffers). Detailed routing ran into the 6-hour job limit. Global routing: **Metal3 at 127 % of capacity** (66 453 overflow), Metal2 89 %, Metal4 48 %; total wirelength 4.35 m. Timing after global routing: fast corner +9.05 ns slack; `report_clock_min_period` over all corners 26.50 ns (**37.7 MHz**); worst paths start at IMEM `A_DOUT` (fetch loop). 1 184 max-slew violations remain after repair. |
+| D2 | diagnostic, floorplan v2: IMEM `hi` row moved from y 302 to the top edge (y 638.82), so the logic area is one open region | Metal3 127 % → **124 %** (61 949 overflow), Metal2 86 %, Metal4 46 %; `period_min` 27.03 ns (37.0 MHz). The macro wall was not the cause: Metal3 demand exceeds its capacity summed over the whole tile. |
+
+**Routing capacity is the binding limit.** CMOS5L has Metal1–Metal4 (0.48 µm pitch) and TopMetal1 (3.28 µm). Signals route on Metal2 (V), Metal3 (H) and Metal4 (V), so Metal3 is the only fine horizontal signal layer. In the 2-engine diagnostic its demand (244 725 tracks) is 124 % of the derated capacity (`GRT_ADJUSTMENT` 0.3) and 87 % of the raw capacity, with half the engines. The 4-engine chip needs roughly twice the logic, so it cannot route on this tile as specified, whatever the floorplan.
+
+**Capacity runs (2026-12-08)** on the D2 design, TT repo branches `cap-*`. TT precheck forbids only TopMetal1 on CMOS5L, so Metal1 (horizontal, 0.42 µm track pitch, the same as Metal3) may carry signals. Global-routing usage is demand over resource; resource is derated by `GRT_ADJUSTMENT`.
+
+| Run | Change | Metal1 | Metal2 | Metal3 | Metal4 | Total overflow | `period_min` |
+|---|---|---|---|---|---|---|---|
+| D2 | none (`RT_MIN_LAYER` Metal2, adjustment 0.3) | — | 86 % | 124 % | 46 % | 65 378 | 27.03 ns |
+| `cap-m1` | `RT_MIN_LAYER` Metal1 | 103 % | 82 % | 99 % | 46 % | 45 237 | 26.77 ns |
+| `cap-adj0` | `GRT_ADJUSTMENT` 0 | — | 75 % | 77 % | 35 % | 11 309 | 26.56 ns |
+| `cap-m1-adj0` | both | 33 % | 69 % | 70 % | 30 % | 3 267 | 27.76 ns |
+
+Only Metal1 plus raw capacity brings global routing close to converging (3 267 overflow, global routing 33 min instead of 70–90). All three runs reached detailed routing and hit the 6-hour limit inside its first pass: `cap-m1-adj0` was at 60 % of pass 0 after 3 h 21 min with 111 108 violations (`cap-m1` 48 198 at 40 %), so convergence is unknown. On the 2-core GitHub runner detailed routing of this design does not finish in one job. fmax is unchanged at ~36–38 MHz: the fetch loop, not wiring, sets it.
+
+Extrapolation to 4 engines (≈ 1.5× the wiring, from 673.6k vs 444.8k µm² synthesized): horizontal demand on Metal1 + Metal3 in `cap-m1-adj0` is 225k of 350k tracks (64 %); × 1.5 ≈ 96 % of raw horizontal capacity. Not routable; 3 engines (≈ 80 %) is marginal.
+
+**Interleave prototype (2026-12-09), `experiments/interleave/`, not adopted.** Four engine contexts on two shared datapaths, each engine on every second clk, with latches for config and FIFO storage. Same flow as the area numbers above:
+
+| Design | Area (µm²) | Cells | Flops |
+|---|---|---|---|
+| 4 engines, full rate (this document) | 657k | 51.1k | — |
+| 4 engines interleaved, latch storage | 468k | 32.7k | 2 734 (+ 1 964 latches) |
+| 2-engine diagnostic | 425k | 31.1k | — |
+
+Lockstep and chip-level tests pass against a model copy with the two-clk slot; the protocol corpus passes after retuning (161 passed, 1 xfail). The proposed spec changes are in `experiments/interleave/README.md`. Hardening: TT repo branch `ilv-4eng` (Metal1 routing, `GRT_ADJUSTMENT` 0).
+
+- Run 48437810705 (2026-12-10): looped in post-CTS repair until the job limit. Latches that borrow time report exactly 0 slack, so the default 0.05 ns setup margin never ends; −0.001 ns fixes it.
+- Run 48484783767 (2026-12-10): same RTL, setup margin −0.001. Canceled at the job limit inside global routing, with **no congestion report**: four full rounds of 50 iterations (~26 min each) ended with overflow left, each followed by dropping the clock double-spacing rule on a few nets. Post-CTS repair took 3 h 23 min, most of it on hold.
+
+| Before global routing | 2 engines, full rate (`cap-m1-adj0`) | 4 engines interleaved (48484783767) |
+|---|---|---|
+| `period_min` after post-CTS repair | 26.15 ns | 20.30 ns (49.3 MHz) |
+| Hold slack after repair, fast corner | — | +0.10 ns |
+| Placed instances, area utilization | 44 673, 69.7 % | 47 078, 75.2 % |
+| Timing-repair buffers | 104.5k µm² | 96.1k µm² |
+| Estimated wirelength | 2.53 m | 3.04 m (+20 %) |
+| Clock nets | 257 | 891 |
+
+  Timing is on wiring estimated from placement. The interleaved design has 20 % more wire than the 2-engine build, which itself ended global routing with 3 267 overflow and was never shown to route. Scaling that build's Metal1 + Metal3 demand (64 %) by 1.2 gives ~77 %, against ~80 % for 3 full-rate engines and ~96 % for 4: an estimate, not a routing result.
+- Next run: no clock double spacing (`CTS_APPLY_NDR` none, so global routing ends after one round and reports) and hold repair margin 0.03 instead of 0.1. Pushed as da46792 (run 48640152023), but **not started**: GitHub refused the job over the account's billing or spending limit. Run locally instead (2026-12-14, `docs/handoff.md`), same commit:
+  - Steps were much faster than CI: post-CTS repair 41 min, global routing 10 min, design repair after global routing 21 min.
+  - Global routing: Metal1 40 %, Metal2 80 %, Metal3 83 %, Metal4 48 %, total overflow **23 974** (2-engine `cap-m1-adj0`: 3 267), wirelength 5.50 m (4.39 m).
+  - `period_min`: 20.28 ns before global routing, **23.30 ns (42.9 MHz)** on global-route parasitics; hold −0.12 ns at the fast corner.
+  - Detailed routing: pass 0 took 3 h 30 min and ended with 622 319 violations; pass 1 had **755 932 at 90 %** after 9 h 37 min, rising, not converging. Stopped by the user's choice on 2026-12-15. **The interleaved 4-engine design does not route on 8x4 as it stands.**
+  - Where the overflow sat (congestion report binned at 72 µm): about 28 % in gcells over the two DMEM macros (left edge, under the I/O pin corner), the rest in a band at x ≈ 720–1220 µm; the right 135 µm of the core held no cells (85 % target density against 67 % utilization).
+- Layout tuning, no RTL or spec change (local runs to global routing, 2026-12-15):
+
+  | Variant | GRT overflow | Wirelength | `period_min` before GRT |
+  |---|---|---|---|
+  | baseline (density 85 %) | 23 974 | 5.50 m | 20.28 ns |
+  | v1: `PL_TARGET_DENSITY_PCT` 70 | 18 691 | 5.69 m | 20.10 ns |
+  | v2: v1 + DMEM bank 1 flipped (FS, pins up) | 17 930 | 5.29 m | 20.13 ns |
+  | v3: DMEM on the right edge (col 28: bank 0 bottom FS, bank 1 top N at y 510.30), IMEM at cols 4/10/16/22, density 70 | **5 712** | 5.02 m | 20.40 ns |
+  | v4: v3 at density 62 | 6 081 | 5.09 m | 20.91 ns |
+  | 2-engine `cap-m1-adj0` (reference) | 3 267 | 4.39 m | — |
+
+  In v2 the right third of the core is free of overflow; what remains sits over the DMEM macros (still under the I/O pin corner) and in the middle band. Moving DMEM away from the I/O corner (v3) removes the overflow over the macros: what is left is 93 % horizontal (Metal3 3 977, Metal1 1 193), in a vertical stripe at x ≈ 650–1080 µm. v3 caveats: IMEM cols 4/10/16/22 leave the pin-friendly phase (x = 3.36 + 134.88 m), and the bank 0 hi macro starts at x 183.2, under the last I/O pin (x 191.0). A full local run of v3 through detailed routing started on 2026-12-16.
+  - v3 detailed routing: 314 347 → 304 106 → 289 886 → 265 301 → 254 219 → 245 067 violations over passes 0–5 (about 2.5 h each, −4 % per pass). Stopped: it would not converge.
+  - Calibration (2-engine diagnostic RTL `cap-m1-adj0` on the v3 floorplan and flow settings): global-routing overflow **57** (3 267 on the old floorplan). Detailed routing running.
+  - Measurement only, built outside the repo: FIFO 2 + 2 and CRC ≤ 4 bits per IN/OUT on v3. Synthesized area 482 058 → 444 603 µm² (−7.8 %), Metal3 use 81 → 75 %, but overflow **5 958** (v3: 5 712). The overflow is a local hotspot, not total area.
+  - The hotspot (x ≈ 650–1080 µm) holds the architectural state of all four engines (X, Y, DL, STAMP, ISR, OSR, SNAP, 85–93 % of their pins) between the datapath logic on the left (x ≈ 35–1200) and the four FIFOs, which the placer put in the free channel between the DMEM banks on the right (median x ≈ 1550).
+  - Filling that channel with a hard placement blockage (`FP_OBSTRUCTIONS`) is much worse: v5 (y 255–450 blocked, density 80) overflow 92 764, wirelength 7.14 m; v6 (y 215–490, density 82) 77 140, 6.79 m. Rejected.
+  - Calibration detailed routing: pass 0 140 534, pass 1 123 314 violations. Even with 57 global-route overflow, pass 0 starts above 100 000, so pass-0 counts say little; the trend over passes is the measure. On the v3 floorplan 82 pins of DMEM bank 1 (N at y 510.30) and 20 per IMEM lo macro are off the routing grid (`DRT-0418`), against 0 and 15 on the old floorplan.
+
+Two limits, not one. **Routing:** signals use Metal2–Metal4 only, so Metal3 is the one horizontal layer, on a tile 1 724 µm wide; with two engines it is already 27 % over capacity. **Timing:** the fetch loop runs at about 38 MHz at the worst corner even in the 2-engine build. Cutting logic area alone fixes neither.
+
+Pre-repair timing is not meaningful yet: the worst paths are dominated by unbuffered nets (one flop drives 1 034 loads, adding 11 ns plus 28.6 ns on its inverter); the logic depth on them is about six gates. The fetch loop (IMEM `A_DOUT` → engine flops) is the worst endpoint group, as R-1 predicted.
+
+To leave room for repair and routing (≈ 70–75 % final), synthesized logic has to come down to about **570 000 µm², a cut of ≈ 135 000 µm² (19 %)**. The library has no plain D flop (`dfrbpq_1`, 49 µm², is the smallest), so flop area only shrinks with flop count. Measured levers (local Yosys, same mapping):
+
+| Lever | Saves (4 engines) |
+|---|---|
+| CRC ≤ 4 bits per IN/OUT (R13) | ≈ 21 000 |
+| CRC 1 bit per IN/OUT (R13) | ≈ 42 000 |
+| FIFO 2 + 2 instead of 4 + 4 (R4) | ≈ 32 000 (estimate) |
+| one engine fewer | ≈ 150 000 (engine, its FIFO, config) |
+
+Timing (T1) comes with the first run that completes.
 
 The lockstep run found one reference-model bug: a stalled cycle reverted the R35 match stamp, contrary to isa.md §7 ("stalled or not"). The model was fixed to match the ISA; CAN, the only user, still passes.
 
@@ -330,8 +446,6 @@ The lockstep run found one reference-model bug: a stalled cycle reverted the R35
 
 ## Structural check
 
-**`core` (2026-12-02):** `domains.py --strict` reports 1 domain (posedge `clk`), 0 crossings, 0 latches, 4 257 flip-flop bits. It ran on a wrapper that sets `IMEM_WORDS` = `DMEM_WORDS` = 4, because the full-depth flip-flop memories run the check out of memory (it was killed). The pads enter through `core`'s own 2-flop synchronizers, so the tool sees them as ordinary inputs of the one domain. `engine` alone: 1 domain, 437 flops, 0 latches.
+**Top level (2026-12-04):** `domains.py --strict` on `tt_um_lucas_rigsby_protoemu` (SRAM build, macros as black boxes) reports 1 domain (posedge `clk`), 4 177 flip-flop bits, 0 crossings, 0 latches. The pads and `rst_n` enter through 2-flop synchronizers inside the domain, so the tool sees them as ordinary inputs. (The tool needs a deeper Python recursion limit for this netlist.)
 
-Once the top level exists, run `python3 ~/.claude/skills/microarch/domains.py --top tt_um_protoemu -I rtl rtl/*.v --strict`.
-It should report one domain (clk), 16 + 1 2FF crossings (inputs and reset),
-and no latches.
+**`core` (2026-12-02):** `domains.py --strict` reports 1 domain (posedge `clk`), 0 crossings, 0 latches, 4 257 flip-flop bits. It ran on a wrapper that sets `IMEM_WORDS` = `DMEM_WORDS` = 4, because the full-depth flip-flop memories run the check out of memory (it was killed). The pads enter through `core`'s own 2-flop synchronizers, so the tool sees them as ordinary inputs of the one domain. `engine` alone: 1 domain, 437 flops, 0 latches.
