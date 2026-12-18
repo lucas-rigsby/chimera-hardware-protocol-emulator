@@ -50,6 +50,7 @@ class Twin:
         self.s = System()
         self.n = 0
         self.eng = [dut.g_eng[e].u_eng for e in range(4)]
+        self.mem_rd = []                  # host memory reads due on the next cycle
 
     async def start(self):
         await FallingEdge(self.dut.clk)                  # clock started by the test
@@ -62,7 +63,8 @@ class Twin:
 
     def _idle(self):
         d = self.dut
-        for sig in ("reg_we", "imem_we", "imem_re", "dmem_hwe", "dmem_hre", "h_txpush", "h_rxpop"):
+        for sig in ("reg_we", "imem_we", "imem_re", "dmem_hwe", "dmem_hre", "h_txpush", "h_rxpop",
+                    "h_rxunf"):
             getattr(d, sig).value = 0
         d.reg_addr.value = 0
         d.reg_wdata.value = 0
@@ -93,10 +95,10 @@ class Twin:
             s.host_write_imem(*imem)
         if rimem is not None:
             d.imem_re.value, d.imem_addr.value = 1, rimem
-            s.host_read_imem(rimem)
+            self.mem_rd.append(("imem_rdata", rimem, s.host_read_imem(rimem)))
         if rdmem is not None:
             d.dmem_hre.value, d.dmem_haddr.value = 1, rdmem
-            s.host_read_dmem(rdmem)
+            self.mem_rd.append(("dmem_hrdata", rdmem, s.host_read_dmem(rdmem)))
         if push is not None:
             d.h_txpush.value, d.h_txpush_e.value, d.h_txpush_data.value = 1, push[0], push[1]
             s.host_tx_push(*push)
@@ -126,6 +128,12 @@ class Twin:
 
     def check(self, out):
         d, s = self.dut, self.s
+        # host memory reads strobed this cycle: the word is on the port after the edge
+        due, self.mem_rd = self.mem_rd, []
+        for sig, addr, want in due:
+            if want is not None:                         # IMEM/DMEM are not reset (R1)
+                got = int(getattr(d, sig).value)
+                assert got == want, f"cycle {s.cycle}: host read {sig} @{addr}: rtl {got:#x} iss {want:#x}"
         for e, u in enumerate(self.eng):
             en = s.eng[e]
             for rtl, iss, mask in FIELDS:
@@ -390,3 +398,36 @@ async def lockstep_crc_random(dut):
                 pad = rng.getrandbits(19) & ~(0x3F << 8)
             kw = {"push": (e, rng.getrandbits(32))} if rng.random() < 0.15 else {}
             await t.cycle(pad=pad, **kw)
+
+
+@cocotb.test()
+async def lockstep_host_memory(dut):
+    """R3, R36: host writes and reads of IMEM and DMEM with all engines
+    disabled, back to back and interleaved, including a read of the word written
+    in the previous cycle and a map change just before a read. The word of a
+    read strobed in cycle k is on imem_rdata / dmem_hrdata in cycle k + 1."""
+    clock(dut)
+    rng = random.Random(77)
+    t = Twin(dut)
+    await t.start()
+    iw, dw = [], []
+    for _ in range(300):
+        op = rng.randrange(6)
+        if op == 0 or not iw:
+            a = rng.randrange(256); iw.append(a)
+            await t.cycle(imem=(a, rng.getrandbits(32)))
+        elif op == 1 or not dw:
+            a = rng.randrange(1024); dw.append(a)
+            await t.cycle(dmem=(a, rng.getrandbits(32)))
+        elif op == 2:
+            await t.cycle(rimem=rng.choice(iw))
+        elif op == 3:
+            await t.cycle(rdmem=rng.choice(dw))
+        elif op == 4:                                   # write then read the same word
+            a = rng.randrange(1024); dw.append(a)
+            await t.cycle(dmem=(a, rng.getrandbits(32)))
+            await t.cycle(rdmem=a)
+        else:                                           # remap, then read through the new map
+            await t.wr(0x08, rng.getrandbits(8))
+            await t.wr(0x0B, rng.getrandbits(4))
+            await t.cycle(rimem=rng.choice(iw))

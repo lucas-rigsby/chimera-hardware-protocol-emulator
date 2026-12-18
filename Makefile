@@ -15,7 +15,7 @@ BLOCK   ?= all
 all: lint test formal models
 
 lint:
-	@$(SUITEENV); for f in $(RTL); do verilator --lint-only -Wall -Irtl -Irtl/sync $$f || exit 1; done; echo "lint: $(words $(RTL)) files clean"
+	@$(SUITEENV); for f in $(RTL); do verilator --lint-only -Wall -Irtl -Irtl/sync -Irtl/sram $$f || exit 1; done; echo "lint: $(words $(RTL)) files clean"
 
 test:
 	$(SIMPATH) $(MAKE) -C tb $(BLOCK)
