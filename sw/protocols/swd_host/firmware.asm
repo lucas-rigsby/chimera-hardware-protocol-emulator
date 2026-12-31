@@ -45,30 +45,30 @@ next:
     out x, 31           side 1        ; sequence: x = N - 1; next OUT autopulls
     set pindirs, 3      side 1
 hbit:
-    out pins, 1         side 0 [3]
-    jmp x--, hbit       side 1 [3]
+    out pins, 1         side 0 [1]
+    jmp x--, hbit       side 1 [1]
     jmp next            side 1
 xfer:
     set pindirs, 3      side 1
-    set pins, 2         side 0 [3]    ; start
-    nop                 side 1 [3]
-    out pins, 1         side 0 [3]    ; APnDP
-    set x, 2            side 1 [3]
-    mov pins, osr       side 0 [3]    ; RnW (kept in y below)
-    out y, 1            side 1 [3]
+    set pins, 2         side 0 [1]    ; start
+    nop                 side 1 [1]
+    out pins, 1         side 0 [1]    ; APnDP
+    set x, 2            side 1 [1]
+    mov pins, osr       side 0 [1]    ; RnW (kept in y below)
+    out y, 1            side 1 [1]
 rbit:
-    out pins, 1         side 0 [3]    ; A2, A3, parity
-    jmp x--, rbit       side 1 [3]
-    set pins, 0         side 0 [3]    ; stop
-    nop                 side 1 [3]
-    set pins, 2         side 0 [3]    ; park
-    nop                 side 1 [3]
-    set pindirs, 1      side 0 [3]    ; turnaround: release SWDIO
-    set x, 2            side 1 [3]
+    out pins, 1         side 0 [1]    ; A2, A3, parity
+    jmp x--, rbit       side 1 [1]
+    set pins, 0         side 0 [1]    ; stop
+    nop                 side 1 [1]
+    set pins, 2         side 0 [1]    ; park
+    nop                 side 1 [1]
+    set pindirs, 1      side 0 [1]    ; turnaround: release SWDIO
+    set x, 2            side 1 [1]
 tbit:
-    nop                 side 0 [2]
+    nop                 side 0 
     in pins, 1          side 0        ; ACK bit, late in the low phase
-    jmp x--, tbit       side 1 [3]
+    jmp x--, tbit       side 1 [1]
     mov x, ::isr        side 1        ; x = ACK reversed: OK = 4
     jmp !y, write       side 1
     set y, 4            side 1
@@ -77,13 +77,13 @@ tbit:
     mov crc, null       side 1
     set x, 31           side 1
 dbit:
-    nop                 side 0 [2]
+    nop                 side 0 
     in pins, 1          side 0        ; data, LSB first (fed to the CRC: parity)
-    jmp x--, dbit       side 1 [3]
+    jmp x--, dbit       side 1 [1]
     push                side 1        ; data word
-    nop                 side 0 [2]
+    nop                 side 0 
     in pins, 1          side 0        ; parity bit: CRC becomes 0 if even parity holds
-    mov isr, osr        side 1 [3]    ; rising edge = turnaround back to the host
+    mov isr, osr        side 1 [1]    ; rising edge = turnaround back to the host
     mov x, crc          side 1        ; 1 = read parity error
     jmp status          side 1
 write:
@@ -91,12 +91,12 @@ write:
     jmp x!=y, notok     side 1
     out y, 1            side 1        ; write-data parity
     pull                side 1        ; data word
-    set pindirs, 3      side 0 [3]    ; turnaround cycle: the target let go at the last rise
-    set x, 31           side 1 [3]
+    set pindirs, 3      side 0 [1]    ; turnaround cycle: the target let go at the last rise
+    set x, 31           side 1 [1]
 wbit:
-    out pins, 1         side 0 [3]    ; data, LSB first
-    jmp x--, wbit       side 1 [3]
-    mov pins, y         side 0 [3]    ; parity; the side-1 slots below are its high phase
+    out pins, 1         side 0 [1]    ; data, LSB first
+    jmp x--, wbit       side 1 [1]
+    mov pins, y         side 0 [1]    ; parity; the side-1 slots below are its high phase
 notok:
     set x, 0            side 1
 status:

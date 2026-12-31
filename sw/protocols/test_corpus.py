@@ -16,7 +16,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from proto import sigrok  # noqa: E402
-from proto.bench import Bench, I2CTarget, SpiTarget, UartSource  # noqa: E402
+from proto.bench import G, Bench, I2CTarget, SpiTarget, UartSource  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not sigrok.available(), reason="sigrok-cli not installed")
 
@@ -54,7 +54,7 @@ def test_uart_rx_115200():
 # ---------------------------------------------------------------- SPI (R16)
 def test_spi_controller_mode0():
     """R16: engine as controller (6.25 MHz) exchanges two bytes with a peer target."""
-    b = Bench(dict(source=fw("spi_controller"),
+    b = Bench(dict(source=fw("spi_controller").replace(".define D 1", f".define D {4 // G - 1}"),
                    pins=dict(out_base=0, out_count=1, set_base=0, set_count=2,
                              in_base=2, side_base=1),
                    shift=dict(autopull=True, autopush=True, out_right=False, in_right=False,
@@ -63,7 +63,7 @@ def test_spi_controller_mode0():
                    idle={1: 0}))           # SCK idles low (mode 0), as a real board's pull-down
     peer = SpiTarget(sck=1, mosi=0, miso=2, reply=[0x5A, 0xC3])
     b.add_peer(peer)
-    cap = b.run(200, capture=[0, 1, 2])
+    cap = b.run(100 * G, capture=[0, 1, 2])
     ch = {"clk": 1, "mosi": 0, "miso": 2}
     mosi = texts(sigrok.decode(cap, "spi", ch, {"cpol": 0, "cpha": 0}, "mosi-data"))
     miso = texts(sigrok.decode(cap, "spi", ch, {"cpol": 0, "cpha": 0}, "miso-data"))

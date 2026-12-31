@@ -34,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from iss.iss import M32, NGPIO, Instr  # noqa: E402
-from proto.bench import CLK_HZ, Bench, Capture, Peer  # noqa: E402
+from proto.bench import CLK_HZ, G, Bench, Capture, Peer  # noqa: E402
 
 FOREVER = 1 << 62
 
@@ -56,6 +56,7 @@ class FastBench(Bench):
         super().__init__(cfg)
         self.fast = fast
         self.skipped = 0
+        self.stable = 0
 
     def _horizon(self, c: int, levels: int) -> int:
         h = FOREVER
@@ -73,8 +74,8 @@ class FastBench(Bench):
             return 0
         if s.rx[0].q:
             return 0
-        if levels != prev or prev != prev2:
-            return 0
+        if levels != prev or prev != prev2 or self.stable < 9:    # interleave: the engine
+            return 0                                              # looks once per slot
         pad = (levels & 0xFF) | (((levels >> 14) & 0x1F) << 14)
         if s.sync1 != pad or s.sync2 != pad or s.loopback:
             return 0
@@ -97,7 +98,7 @@ class FastBench(Bench):
             left = (en.dl - s.cycle) & M32
             if left >= 1 << 31:               # already reached: it completes now
                 return 0
-            return max(0, left - 2)
+            return max(0, left - 8)
         return FOREVER
 
     def run(self, cycles: int, capture=None) -> Capture:
@@ -114,17 +115,18 @@ class FastBench(Bench):
                 k = min(self._skippable(levels, prev, prev2), cycles - c)
                 if k > 2:
                     k = min(k, self._horizon(c, levels) - c - 2)
+                k &= ~3                       # keep the interleave phase
                 if k > 2:
                     for g in gpios:
                         cap.levels[g].extend(bytes([(levels >> g) & 1]) * k)
                     en = s.eng[0]
                     ins = Instr.decode(s.imem[en.pc])
                     s.cycle = (s.cycle + k) & M32
-                    s.stats["stall"] = s.stats.get("stall", 0) + k
-                    s.stats[f"op{ins.op}"] = s.stats.get(f"op{ins.op}", 0) + k
+                    s.stats["stall"] = s.stats.get("stall", 0) + k // G
+                    s.stats[f"op{ins.op}"] = s.stats.get(f"op{ins.op}", 0) + k // G
                     side_n = en.cfg.g("execctrl", 23, 21)
                     if side_n and (not en.cfg.g("execctrl", 24, 24) or ins.side & 16):
-                        s.stats["sideset"] = s.stats.get("sideset", 0) + k
+                        s.stats["sideset"] = s.stats.get("sideset", 0) + k // G
                     self.skipped += k
                     c += k
                     continue
@@ -137,6 +139,7 @@ class FastBench(Bench):
                 drive.update({g: (v & drive.get(g, 1)) for g, v in p.step(c, levels).items()})
             prev2, prev = prev, levels
             levels = self.resolve(drive)
+            self.stable = self.stable + 1 if levels == prev else 0
             for g in gpios:
                 cap.levels[g].append((levels >> g) & 1)
             s.step(ui_in=((levels >> 14) & 0x1F) << 3, uio_in=levels & 0xFF)

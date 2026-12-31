@@ -5,6 +5,9 @@ Version 4 (2026-12-02). Changes from v3, from the protocol corpus findings in
 `stuffed` and `!pin`; `push ifnotempty`; a 16-bit SET immediate for `x` and
 `y`; the R35 match stamp (MSTAMP, `mov <dest>, since`).
 
+Timing revision (2026-12-30): the engines share one datapath and take turns
+(§3). Encodings and instruction effects are unchanged from v4.
+
 This file is part of `docs/spec.md` by reference (R8). It fixes the encoding
 and the cycle-exact behavior that the reference model (`sw/iss`, R33), the
 assembler (`sw/asm`) and the RTL must all follow. Any edit needs the same
@@ -39,7 +42,7 @@ Bit counts n = 1–32 are encoded in 5 bits, with 0 meaning 32.
 | JMP | 18:15 cond, 7:0 addr | cond: 0 always, 1 `!x` (X=0), 2 `x--` (taken if X≠0; X−1 always), 3 `!y`, 4 `y--`, 5 `x!=y`, 6 `pin` (GPIO[EXECCTRL.JMP_PIN] = 1), 7 `!osre` (OSR count < pull threshold), 8 `pattern` (R24), 9 `timeout` (TIMEOUT = 1), 10 `stufferr` (STUFFERR = 1), 11 `dend` (DEND = 1, R36), 12 `stuffed` (STUFFED = 1, §8), 13 `!pin` (GPIO[EXECCTRL.JMP_PIN] = 0); 14–15 reserved |
 | WAIT | 18 pol, 17:15 src, 14 timeout, 4:0 idx | src: 0 `gpio` (absolute index idx), 1 `pin` (IN_BASE + idx mod 32), 2 `irq` (flag idx[2:0]), 3 `deadline` (D reached), 4 `pattern`, 5 `deadline+` (D reached, then D += PERIOD), 6 `change` (R35); 7 reserved. Sources 3–6 need pol = 1. Sources 3 and 5 cannot take the timeout bit. Waits until the selected value equals pol. For `irq` with pol = 1, a match also clears the flag. |
 | IN | 18:16 src, 4:0 n | src: 0 `pins` (IN_BASE upward), 1 `x`, 2 `y`, 3 `null` (zeros), 4 `isr`, 5 `osr`, 6 `time` (CYCLE), 7 `delta` (CYCLE − STAMP, then STAMP := CYCLE) |
-| OUT | 18:15 dest, 4:0 n | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `pindirs`, 5 `pc`, 6 `isr`, 7 `deadline` (D := CYCLE + data), 8 `deadline+` (D := D + data), 9 `dptr`; 10–15 reserved |
+| OUT | 18:15 dest, 4:0 n | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `pindirs`, 5 `pc`, 6 `isr`, 7 `deadline` (D := CYCLE + 1 + data), 8 `deadline+` (D := D + data), 9 `dptr`; 10–15 reserved |
 | PUSH/PULL | 18 dir (0 push, 1 pull), 17 if (iffull / ifempty), 16 block, 15 nonempty (push only: `ifnotempty`) | Bit 15 must be 0 on a PULL, and cannot be set together with bit 17 (R7). |
 | MOV | 18:15 dest, 14:13 op, 12:9 src | dest: 0 `pins`, 1 `x`, 2 `y`, 3 `pindirs`, 4 `exec`, 5 `pc`, 6 `isr`, 7 `osr`, 8 `crc`, 9 `deadline`, 10 `deadline+`, 11 `dptr`; 12–15 reserved. op: 0 none, 1 `~` invert, 2 `::` bit-reverse; 3 reserved. src: 0 `pins`, 1 `x`, 2 `y`, 3 `null`, 4 `status`, 5 `isr`, 6 `osr`, 7 `crc`, 8 `time`, 9 `delta`, 10 `since` (CYCLE − MSTAMP, §7); 11–15 reserved |
 | IRQ | 18:17 mode, 2:0 idx | mode: 0 `set`, 1 `clear`, 2 `wait` (set, then stall until the flag is clear); 3 reserved |
@@ -50,22 +53,35 @@ asserts on them.
 
 ## 3. Cycle model
 
-Every engine is evaluated once per clk cycle, using state as it was at the
-start of the cycle. All updates land together at the end of the cycle.
-CYCLE below means the global cycle counter's value during the current cycle.
+The engines share one datapath and take turns T clks apart (R9). In normal mode
+T = 4 and engine e commits in the clks where CYCLE mod 4 = e. In fast mode T = 2,
+engines 0 and 1 commit where CYCLE mod 2 = e, and engines 2 and 3 take no turns.
+
+A turn is two clks:
+- **Sample clk** (the clk before the commit clk): the engine reads IMEM[pc] and
+  `fetch_ok`, its FIFO levels and TX head, DMEM[DPTR] and whether the host
+  accessed that DMEM bank in the previous cycle, and MSTAMP.
+- **Commit clk:** the instruction executes on those values and on the GPIO, IRQ
+  flag, CYCLE and engine state of this clk, as they were at its start. All
+  updates land together at its end.
+
+The match stamp (§7) runs on every clk for every enabled engine. Nothing else
+in an engine changes outside its commit clk. CYCLE below means the global cycle
+counter's value during the commit clk.
 
 1. **Slot.** `slot_en` comes from the divider. CLKDIV = INT + FRAC/256. A
    16-bit counter and an 8-bit fraction accumulator give slots exactly INT or
-   INT+1 clks apart (R9). INT = 0 means 65536. CLKDIV = 1.0 gives a slot every
-   clk. The divider runs only while the engine is enabled. DIVSYNC resets the
-   divider, and the next clk is a slot.
+   INT+1 clks apart (R9), and each one is taken on the engine's first turn at or
+   after it falls due. INT = 0 means 65536. INT < T gives a slot every turn, and
+   the fraction is then ignored. The divider runs only while the engine is
+   enabled. DIVSYNC resets the divider, and the next turn is a slot.
 2. **Issue opportunity:**
    - enabled, `slot_en` = 1 and `fetch_ok` = 1; or
    - one STEP (disabled engine, `slot_en` ignored, `fetch_ok` = 1 still
      required); or
    - a pending INSTR on a disabled engine, which behaves as a STEP.
-   `fetch_ok` = 0 for one cycle on any engine whose current bank the host
-   accessed in the previous cycle.
+   `fetch_ok` = 0 for a turn whose sample clk directly follows a host access to
+   the engine's current bank.
 3. **Delay.** If delay_cnt > 0, the opportunity is used to decrement
    delay_cnt and nothing issues.
 4. **Instruction source, in priority order:** pending EXEC/INSTR word, then
@@ -80,10 +96,12 @@ CYCLE below means the global cycle counter's value during the current cycle.
    - pc advances (§6).
 7. **Deadline (R12).** "D reached" means (CYCLE − D) mod 2³² < 2³¹. D
    changes only as §7 and §5 describe (P6).
-8. **Host writes** to PC or RESTART override the engine's own next pc in the
-   same cycle.
+8. **Host writes** to engine state (CTRL, PC, INSTR, CRCVAL, DPTR) wait for the
+   engine's next commit clk and take effect at its end. There, PC and RESTART
+   override the engine's own next pc. Two such writes must be at least T clks
+   apart (R2). In fast mode, writes to the state of engines 2 and 3 are dropped.
 
-Effects become visible at the end of the issue cycle:
+Effects become visible at the end of the commit clk:
 - the pin state feeds the output flops (R10);
 - FIFO, DMEM, IRQ and register updates are seen by every engine in the next
   cycle.
@@ -114,15 +132,17 @@ side-set wins over OUT, SET and MOV on the same pin.
 - **PUSH with block:** the RX FIFO (or the chained target TX FIFO) is full.
   DMEM pushes never stall.
 - **PULL with block:** the TX FIFO is empty. A DMEM pull stalls only for its
-  one-clk read (§7).
+  read (§7).
 - **IN with autopush:** after the shift, the count reaches the threshold and
   the push target is full. The IN stalls without shifting.
 - **OUT with autopull:** before the shift, OSR count ≥ threshold and the pull
-  source is not ready (TX FIFO empty, or the DMEM read clk of §7). No stall
+  source is not ready (TX FIFO empty, or the DMEM read of §7). No stall
   occurs if this slot emits a stuff bit (§8).
 - Every other instruction never stalls.
 
-FIFO full and empty are read at the start of the cycle.
+TX empty is read in the sample clk (§3), so a word that arrives in the commit clk
+or the clk before it is seen on the next turn. Full, for a push, is read at the
+start of the commit clk.
 
 ## 6. Next PC
 
@@ -165,8 +185,8 @@ An engine whose next pc lies in a bank not mapped to it is an R7 case.
     data[i] and 0 for i ≥ n.
   - `isr` sets ISR := data and isr_count := n.
   - `pc` sets pc := data[7:0].
-  - `deadline` sets D := CYCLE + 1 + data, so data counts clks from the
-    cycle the next instruction can issue: `mov deadline, null` followed by
+  - `deadline` sets D := CYCLE + 1 + data, so data counts from the
+    clk after the commit clk: `mov deadline, null` followed by
     `wait 1 deadline+` gives a first interval of exactly PERIOD.
     `deadline+` sets D := D + data.
   - `dptr` sets DPTR := data[9:0] and clears DEND.
@@ -206,10 +226,11 @@ An engine whose next pc lies in a bank not mapped to it is an R7 case.
   - The engine's region is the set of banks DMEM_MAP gives it, taken in
     address order. Advancing past the region's last word wraps DPTR to the
     region's first word and sets DEND.
-  - **DMEM read clk:** a DMEM pull or autopull stalls for exactly one slot if,
-    in the previous cycle, any of these happened: DPTR was written (host,
-    OUT or MOV), this engine did a DMEM push, or the host accessed the bank.
-    Otherwise the word is already prefetched and the pull completes at once.
+  - **DMEM read:** the word is read in the sample clk. A DMEM pull or autopull
+    stalls for one slot if the host accessed the bank in the cycle before the
+    sample clk. In fast mode it also stalls for one slot if, on the turn before,
+    DPTR was written (host, OUT or MOV) or this engine did a DMEM push. In normal
+    mode those are always read in time.
   - A non-blocking DMEM pull has no empty case. The `ifempty` and `iffull`
     conditions still apply.
 

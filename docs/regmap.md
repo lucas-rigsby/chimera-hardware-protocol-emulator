@@ -19,7 +19,7 @@ codes are RW (read/write), RO (read-only), W1C (write 1 to clear), WO
 | 0x07 | GPIO_OWN1 | GPIO i (10–18) owner at [3(i−10)+2:3(i−10)] | RW | 0 |
 | 0x08 | IMEM_MAP | bank b engine at [2b+1:2b] | RW | 0x000000E4 (bank b → engine b) |
 | 0x09 | CHAIN | [3:0] | RW | 0 |
-| 0x0A | LOOPBACK | [0] | RW | 0 |
+| 0x0A | LOOPBACK | [0] LOOPBACK; [1] FAST (fast mode, R9; write it only with all engines disabled, it takes effect when CYCLE[1:0] returns to 0) | RW | 0 |
 | 0x0B | DMEM_MAP | DMEM bank b engine at [2b+1:2b], b = 0–1 | RW | 0x00000004 (bank 0 → engine 0, bank 1 → engine 1) |
 
 Owner code: 0 = none, 1–4 = engine 0–3. Codes 5–7 also mean none.
@@ -28,7 +28,7 @@ Owner code: 0 = none, 1–4 = engine 0–3. Codes 5–7 also mean none.
 
 | k | Name | Bits | Reset |
 |---|------|------|-------|
-| 0 | CLKDIV | [15:8] FRAC; [31:16] INT (0 means 65536) | 0x00010000 (1.0) |
+| 0 | CLKDIV | [15:8] FRAC; [31:16] INT (0 means 65536). INT below 4 (below 2 in fast mode) gives a slot every turn (R9) | 0x00010000 (1.0) |
 | 1 | EXECCTRL | [7:0] WRAP_BOTTOM; [15:8] WRAP_TOP; [20:16] JMP_PIN; [23:21] SIDE_COUNT (0–5); [24] SIDE_OPT; [25] SIDE_PINDIR; [26] STATUS_SEL (0 TX, 1 RX); [30:27] STATUS_N | 0x0000FF00 |
 | 2 | SHIFTCTRL | [0] AUTOPUSH; [1] AUTOPULL; [2] IN_SHIFTDIR (1 = right); [3] OUT_SHIFTDIR (1 = right); [9:4] PUSH_THRESH; [15:10] PULL_THRESH (0 or ≥ 32 means 32); [16] FJOIN_TX; [17] FJOIN_RX; [18] DMEM_PUSH; [19] DMEM_PULL | 0x0000000C |
 | 3 | PINCTRL | [4:0] OUT_BASE; [10:5] OUT_COUNT (0–32); [15:11] SET_BASE; [19:16] SET_COUNT (0–8); [24:20] IN_BASE; [29:25] SIDE_BASE | 0 |

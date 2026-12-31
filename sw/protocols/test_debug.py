@@ -20,7 +20,7 @@ sys.path.insert(0, str(HERE))
 from debug_peers import ACK_OK, ACK_WAIT, IR_BYPASS, IR_USER, JtagTap, SwDp, parity  # noqa: E402
 from iss.iss import ENG_BASE  # noqa: E402
 from proto import sigrok  # noqa: E402
-from proto.bench import Bench  # noqa: E402
+from proto.bench import G, Bench  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not sigrok.available(), reason="sigrok-cli not installed")
 
@@ -110,7 +110,7 @@ def jtag_run(cmds, cycles):
     b = Bench(dict(JTAG_CFG, source=fw("jtag_controller"), tx=tx))
     tap = JtagTap(TCK, TMS, TDI, TDO)
     b.add_peer(tap)
-    cap = b.run(cycles, capture=[TCK, TMS, TDI, TDO])
+    cap = b.run(cycles * G // 2 if cycles < 9000 else cycles, capture=[TCK, TMS, TDI, TDO])
     return cap, tap, jtag_tdo(cap.rx, lengths)
 
 
@@ -193,7 +193,7 @@ def test_jtag_scan_length_limits(n):
     dr_tms, dr_tdi = shift(n, pat)
     cap, tap, tdo = jtag_run([(RESET_TO_SHIFT_DR[:6] + RTI_TO_SHIFT_IR, None), (ir_tms, ir_tdi),
                               (EXIT1_TO_RTI + RTI_TO_SHIFT_DR, None), (dr_tms, dr_tdi),
-                              (EXIT1_TO_RTI, None)], 8 * n + 1500)
+                              (EXIT1_TO_RTI, None)], 4 * G * n + 2500)
     assert tdo[3] == (pat << 1) & ((1 << n) - 1)
     # peer: one BYPASS update of n bits; the 1-bit register holds the last TDI bit
     assert tap.dr_updates == [(IR_BYPASS, n, (pat >> (n - 1)) & 1)], tap.dr_updates
@@ -243,7 +243,7 @@ def swd_run(tx, cycles, **peer_kw):
     b.host.wr(ENG_BASE(0) + 7, 1)                     # CRCPOLY 1: parity (R13)
     dp = SwDp(SWCLK, SWDIO, **peer_kw)
     b.add_peer(dp)
-    cap = b.run(cycles, capture=[SWCLK, SWDIO])
+    cap = b.run(cycles * G // 2, capture=[SWCLK, SWDIO])
     anns = sigrok.decode(cap, "swd", {"swclk": SWCLK, "swdio": SWDIO})
     return cap, dp, [(a.text) for a in anns]
 

@@ -1,0 +1,30 @@
+[tasks]
+cells prove
+cells_norst prove norst
+sim prove behav
+sim_norst prove behav norst
+cover
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 20
+multiclock on
+[engines]
+prove: abc pdr
+cover: smtbmc bitwuzla
+[script]
+behav: read -define SIM
+read -formal cells.v
+read -formal clk_gate.v
+read -formal latch_word.v
+read -formal -DLATCH_MODEL_ALONE latch_word_model.v
+read -formal latch_word_props.v
+norst: chparam -set HASRST 0 latch_word_props
+prep -top latch_word_props
+opt -fast
+[files]
+cells.v
+latch_word_props.v
+latch_word_model.v
+../rtl/clk_gate.v
+../rtl/latch_word.v

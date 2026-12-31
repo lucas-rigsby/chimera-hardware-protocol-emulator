@@ -65,8 +65,8 @@ for a decoder's channels, options and annotation classes.
 
 ## Status
 
-30 firmware programs, all passing on the reference model (`sw/iss`). They are
-not yet run on RTL: that comes with the R33 lockstep. "Words" is the
+30 firmware programs, all passing on the reference model (`sw/iss`). The
+lockstep test (`tb/test_core_lockstep.py`, R33) replays the protocol tests on the RTL. "Words" is the
 assembled size; one IMEM bank holds 64 (R3). "Referee" is the sigrok decoder,
 or the peer model where sigrok has none. Each family's `GAPS_<family>.md`
 says what the ISA made hard, and [`docs/isa_review.md`](../../docs/isa_review.md)

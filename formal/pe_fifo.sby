@@ -12,6 +12,7 @@ prove: abc pdr
 cover: smtbmc bitwuzla
 
 [script]
+read -formal latch_word_model.v
 read -formal pe_fifo.v
 read -formal pe_fifo_props.v
 prep -top pe_fifo_props
@@ -20,4 +21,5 @@ opt -fast
 
 [files]
 ../rtl/pe_fifo.v
+latch_word_model.v
 pe_fifo_props.v

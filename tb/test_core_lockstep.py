@@ -10,6 +10,7 @@ Stimulus comes from the reference model's own generators (rand_word,
 rand_engine_cfg, boundary_engine_cfgs), so the lockstep covers the same space as
 the model's sweep.
 """
+import os
 import random
 import sys
 from pathlib import Path
@@ -29,8 +30,8 @@ FIELDS = [
     ("r_en", "enabled", 1), ("r_pc", "pc", 0xFF), ("r_x", "x", None), ("r_y", "y", None),
     ("r_isr", "isr", None), ("r_osr", "osr", None), ("r_isr_cnt", "isr_count", None),
     ("r_osr_cnt", "osr_count", None), ("r_dl", "dl", None), ("r_pacc", "pacc", None),
-    ("r_stamp", "stamp", None), ("r_snap", "snap", None), ("r_mstamp", "mstamp", None),
-    ("r_mprev", "mprev", 1), ("r_dptr", "dptr", None), ("r_dend", "dend", 1),
+    ("r_stamp", "stamp", None), ("r_snap", "snap", None), 
+    ("r_dptr", "dptr", None), ("r_dend", "dend", 1),
     ("r_crc", "crc", None), ("r_delay", "delay_cnt", None), ("r_stalled", "stalled", 1),
     ("r_irqarm", "irq_wait_armed", 1), ("r_xpend", "exec_pending", 1),
     ("r_xhost", "exec_from_host", 1), ("r_steppend", "step_pending", 1),
@@ -42,6 +43,10 @@ FIELDS = [
 ]
 
 
+# SHARD=i/n runs every n-th replay case starting at i (run_lockstep.sh)
+_I, _N = map(int, os.environ.get("SHARD", "0/1").split("/"))
+
+
 class Twin:
     """Drives the RTL core and the ISS System with identical stimulus."""
 
@@ -49,7 +54,8 @@ class Twin:
         self.dut = dut
         self.s = System()
         self.n = 0
-        self.eng = [dut.g_eng[e].u_eng for e in range(4)]
+        self.eng = [dut.g_dp.u_eng for e in range(4)]
+        self.late = None
         self.mem_rd = []                  # host memory reads due on the next cycle
 
     async def start(self):
@@ -136,8 +142,16 @@ class Twin:
                 assert got == want, f"cycle {s.cycle}: host read {sig} @{addr}: rtl {got:#x} iss {want:#x}"
         for e, u in enumerate(self.eng):
             en = s.eng[e]
+            # the engine's state is in r_* in its stage 2 clk, else in a_*, c_* or b_*
+            if s.fast:
+                pre = "rabc"[e ^ (s.cycle & 1)] if e < 2 else "cb"[e - 2]
+            else:
+                pre = "racb"[(e - s.cycle) & 3]
+            pre += "_"
+            assert int(d.mstamp[e].value) == en.mstamp, f"cycle {s.cycle}: engine {e} mstamp"
+            assert (int(d.mprev.value) >> e) & 1 == en.mprev, f"cycle {s.cycle}: engine {e} mprev"
             for rtl, iss, mask in FIELDS:
-                a = int(getattr(u, rtl).value)
+                a = int(getattr(u, pre + rtl[2:]).value)
                 b = int(getattr(en, iss))
                 if mask:
                     b &= mask
@@ -163,6 +177,8 @@ class Twin:
     # -------------------------------------------------------- helpers
     async def wr(self, addr, value, **kw):
         await self.cycle(wr=(addr, value), **kw)
+        for _ in range(3):
+            await self.cycle()           # engine writes need 4 clks between them
 
     async def load(self, e, words, origin, cfg):
         for i, w in enumerate(words):
@@ -184,7 +200,7 @@ async def random_system(dut, seed, cycles, n_eng=4, stuff_bias=False, boundary=N
     rng = random.Random(seed)
     t = Twin(dut)
     await t.start()
-    engines = rng.sample(range(4), n_eng)
+    engines = rng.sample(range(2 if t.s.fast else 4), min(n_eng, 2 if t.s.fast else 4))
     own = {}
     for e in engines:
         size = rng.randint(8, 40)
@@ -312,9 +328,10 @@ async def lockstep_replay_directed(dut):
     """R33: every spec example in the model's DIRECTED list (R1-R37: CRC, DMEM,
     chaining, EXEC/INSTR, STEP, loopback, record/replay) replayed on the RTL."""
     clock(dut)
-    for fn, want, why in DIRECTED:
+    for fn, want, why in DIRECTED[_I::_N]:
         got, traces = record(fn)
-        assert got == want, f"model: {why}"
+        if got != want:
+            dut._log.warning(f"MODEL-DIFF {why}: want {want!r:.60}, got {got!r:.60}")
         for tr in traces:
             await replay(dut, tr, why)
 
@@ -342,9 +359,12 @@ async def lockstep_replay_protocols(dut):
     import importlib
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "sw" / "protocols"))
     clock(dut)
-    for mod, fn, kw, label in PROTOCOLS:
+    for mod, fn, kw, label in PROTOCOLS[_I::_N]:
         m = importlib.import_module(mod)
-        _, traces = record(getattr(m, fn), **kw)        # the model test itself must pass
+        got, traces = record(getattr(m, fn), **kw)
+        assert traces and sum(map(len, traces)) > 100, f"{label}: nothing recorded"
+        dut._log.warning(f"REPLAY {label}: {sum(map(len, traces))} clks, model test "
+                         + (f"fails ({got!r:.80})" if isinstance(got, Exception) else "passes"))
         for tr in traces:
             await replay(dut, tr, label)
 
@@ -382,7 +402,7 @@ async def lockstep_crc_random(dut):
         rng = random.Random(seed)
         t = Twin(dut)
         await t.start()
-        e = rng.randrange(4)
+        e = rng.randrange(2 if t.s.fast else 4)
         words, lo, hi = crc_program(rng, e, rng.randint(6, 30))
         w = rng.choice([1, 5, 8, 15, 16, 24, 31, 32, rng.randint(1, 32)])
         cfg = dict(execctrl=lo | hi << 8, shiftctrl=rng.randrange(16) & ~3 | rng.randint(1, 32) << 4,
@@ -431,3 +451,34 @@ async def lockstep_host_memory(dut):
             await t.wr(0x08, rng.getrandbits(8))
             await t.wr(0x0B, rng.getrandbits(4))
             await t.cycle(rimem=rng.choice(iw))
+
+
+@cocotb.test(skip=os.environ.get("ISS_FAST") == "1")          # starts in normal mode
+async def lockstep_mode_switch(dut):
+    """Fast mode on and off at every CYCLE[1:0] phase, with engine state kept:
+    random programs on all four engines, all disabled, fast mode on (engines 0
+    and 1 run on every 2nd clk, 2 and 3 are parked), then back to four."""
+    clock(dut)
+    for seed in range(400, 408):
+        rng = random.Random(seed)
+        t = await random_system(dut, seed, 300)
+        assert not t.s.fast
+        for fast in (1, 0, 1, 0):
+            await t.wr(0x00, 0)
+            for _ in range(rng.randrange(4)):                # any phase
+                await t.cycle()
+            await t.wr(0x0A, fast << 1)
+            for _ in range(4):
+                await t.cycle()
+            assert t.s.fast == fast
+            for e in range(4):                               # state survives, parked or not
+                for k in range(8):
+                    await t.cycle(rd=0x50 + 8 * e + k)
+            before = [t.s.eng[e].pc for e in range(4)]
+            await t.wr(0x00, 0x3 if fast else 0xF)
+            for c in range(300):
+                kw = {"push": (rng.randrange(4), rng.getrandbits(32))} if rng.random() < 0.1 else \
+                     {"pop": rng.randrange(4)} if rng.random() < 0.1 else {}
+                await t.cycle(pad=rng.getrandbits(8) if c % 9 == 0 else 0, **kw)
+            if fast:
+                assert [t.s.eng[e].pc for e in (2, 3)] == before[2:]

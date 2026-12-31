@@ -12,13 +12,15 @@
 ; The host must keep the TX FIFO fed inside a frame: if it runs dry, the line
 ; stays low, and after 50 us the LEDs latch early.
 ;
-; Bit cell = 63 clks = 1.26 us (794 kHz):
-;   0: high 20 clks (T0H 0.40 us), low 43 clks (T0L 0.86 us)
-;   1: high 40 clks (T1H 0.80 us), low 23 clks (T1L 0.46 us)
+; Bit cell = 32 slots = 64 clks = 1.28 us (781 kHz):
+;   0: high 20 clks (T0H 0.40 us), low 44 clks (T0L 0.88 us)
+;   1: high 40 clks (T1H 0.80 us), low 24 clks (T1L 0.48 us)
 ; Datasheet (WS2812B): T0H 0.40, T1H 0.80, T0L 0.85, T1L 0.45 us, all +-150 ns.
 ; The last bit of each LED is one clk longer low (the LED-count check).
+.define H 9                         ; slots - 1 per 20 clks: 9 with 2-clk slots, 4 with 4-clk
+.define L 10                        ; low tail: 10 with 2-clk slots, 4 with 4-clk
 .side_set 1
-.timing bit, bit, 63, 64            ; one bit cell, rising edge to rising edge
+.timing bit, bit, 64, 66            ; one bit cell, rising edge to rising edge
 .wrap_target
     pull            side 0          ; N, the LED count
     out y, 32       side 0
@@ -26,12 +28,12 @@
     jmp reset       side 0
 bit:
     out x, 1        side 0          ; low (1 clk); autopulls the next LED's color
-    jmp !x, zero    side 1 [19]     ; high 20 clks
-    jmp tail        side 1 [19]     ; a 1 stays high 20 more
+    jmp !x, zero    side 1 [H]     ; high 20 clks
+    jmp tail        side 1 [H]     ; a 1 stays high 20 more
 zero:
-    nop             side 0 [19]     ; a 0 is low 20 extra
+    nop             side 0 [H]     ; a 0 is low 20 extra
 tail:
-    jmp !osre, bit  side 0 [21]     ; low 22 (+1 for the out) ; bits left in this LED
+    jmp !osre, bit  side 0 [L]     ; low 22 (+1 for the out) ; bits left in this LED
     jmp y--, bit    side 0          ; next LED
 reset:
     mov deadline, null side 0       ; D = now + 1 (v4)

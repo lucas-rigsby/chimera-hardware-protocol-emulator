@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from iss.iss import (DIRECTED, ENG_BASE, Host, System, boundary_engine_cfgs,  # noqa: E402
-                     check_encoding, crc_bits, crc_step, destuff_rx, rand_bits,
+from iss.iss import (DIRECTED, ENG_BASE, FAST_RV, SLOT_CLKS, Host, System,  # noqa: E402
+                     boundary_engine_cfgs, check_encoding, crc_bits, crc_step, destuff_rx, rand_bits,
                      rand_engine_cfg, rand_word, stuff_tx)
 from asm.asm import Program, assemble  # noqa: E402
 
@@ -83,7 +83,7 @@ def check_crc_rules(n_iter=2000, seed=3):
         for d in words:
             # left shift takes OSR's top n bits
             s.host_tx_push(0, d if right else d << (32 - n))
-            for _ in range(6):
+            for _ in range(6 * SLOT_CLKS):
                 s.step()
         assert s.eng[0].crc == want, (w, msb, n, right)
         classes["msb" if msb else "lsb"] += 1
@@ -98,7 +98,7 @@ def test_encoding_generator(n_iter=20000, seed=4):
         check_encoding(rand_word(rng, 0, 63, side_bits=1, allow_pc=True))
 
 
-def _rand_system(rng, cycles=400):
+def _rand_system(rng, cycles=400 * SLOT_CLKS):
     s = System()
     h = Host(s)
     # each engine owns its bank; wrap top = bank end so pc never leaves it
@@ -117,9 +117,9 @@ def _rand_system(rng, cycles=400):
         h.wr(ENG_BASE(e) + 10, cfg["patmask"])
         h.wr(ENG_BASE(e) + 11, cfg["patval"])
     h.own({i: rng.randrange(4) for i in range(19)})
-    h.wr(0x0A, rng.randrange(2))
+    h.wr(0x0A, rng.randrange(2) | FAST_RV << 1)
     h.wr(0x09, rng.randrange(16) if rng.random() < 0.3 else 0)
-    h.wr(0x00, 0xF)
+    h.wr(0x00, 0x3 if FAST_RV else 0xF)       # R9: engines 2 and 3 are parked in fast mode
     for c in range(cycles):
         if rng.random() < 0.2:
             e = rng.randrange(4)
@@ -145,8 +145,8 @@ def sweep(n_systems=60, seed=5):
 
 
 def check_record_replay_p14(n_traces=None, seed=6):
-    """P14: replay(record(trace)) == trace shifted by a constant, for random legal
-    traces. Default 100 traces for CI speed; `python3 sw/iss/test_iss.py --p14`
+    """P14: replay(record(trace)) == trace shifted by a constant, to within one engine
+    turn, for random legal traces. Default 100 traces for CI speed; `python3 sw/iss/test_iss.py --p14`
     runs the 1000 the spec asks for."""
     from iss.iss import rand_trace, record_replay, replay_error
     n_traces = n_traces or 100
@@ -159,13 +159,14 @@ def check_record_replay_p14(n_traces=None, seed=6):
                         max_gap=12000 if long_gaps else 200)
         ins, outs = record_replay(tr, n_pins=n_pins)
         same, err = replay_error(ins, outs)
-        assert same and err <= 1, (i, tr, ins, outs)
+        assert same and err < SLOT_CLKS, (i, tr, ins, outs)
         worst = max(worst, err)
     return dict(traces=n_traces, worst_error_clks=worst)
 
 
 def test_dmem_read_clk():
-    """R36: a DMEM pull right after `mov dptr` waits exactly one clk."""
+    """R36: a DMEM pull right after `mov dptr` completes on the engine's next turn; in
+    fast mode, where a turn is 2 clks, it waits exactly one turn."""
     s = System()
     h = Host(s)
     for a in range(4):
@@ -175,11 +176,11 @@ def test_dmem_read_clk():
     h.load(0, p, shiftctrl=0x0C | 1 << 19)
     h.wr(0x00, 1)
     trace = []
-    for _ in range(8):
+    while s.eng[0].pc < 3:
         trace.append(s.eng[0].pc)
         s.step()
-    # pc: 0 (mov dptr), 1 (pull stalls one clk), 1 (pull completes), 2 (pull), 3 ...
-    assert trace[:4] == [0, 1, 1, 2], trace
+    assert trace.count(1) == (2 * SLOT_CLKS if FAST_RV else SLOT_CLKS), trace
+    assert trace.count(2) == SLOT_CLKS, trace
     assert s.eng[0].osr == 0xA1 and s.eng[0].dptr == 2
 
 
@@ -219,13 +220,15 @@ def test_v4_deadline_first_interval_is_full_period():
     s2, h2 = _run("mov deadline, null\nloop: wait 1 deadline+\nset pins, 1\nend: jmp end", 0)
     h2.wr(ENG_BASE(0) + 12, 100 << 8)
     h2.wr(0x00, 1)
-    arm = s2.cycle
+    arm = None
     for _ in range(50):
         pc = s2.eng[0].pc
         s2.step()
+        if pc == 0 and s2.eng[0].pc == 1:
+            arm = s2.cycle
         if pc == 1 and s2.eng[0].pc == 2:
             break
-    assert s2.cycle - arm == 2, "first release in the cycle after the arm"
+    assert s2.cycle - arm == SLOT_CLKS, "first release on the turn after the arm"
 
 
 def test_v4_jmp_stuffed_tx():
@@ -238,7 +241,7 @@ def test_v4_jmp_stuffed_tx():
     s.step()
     h.wr(0x00, 1)
     flags, hits = [], 0
-    for _ in range(80):
+    for _ in range(80 * SLOT_CLKS):
         pc = s.eng[0].pc
         s.step()
         if pc == 1 and s.eng[0].pc == 2:
@@ -257,7 +260,7 @@ def test_v4_jmp_stuffed_rx():
                 "hit: jmp loop", 0, shiftctrl=0x0C)
     h.wr(0x00, 1)
     flags = []
-    for _ in range(80):
+    for _ in range(80 * SLOT_CLKS):
         pc = s.eng[0].pc
         s.step(uio_in=0)
         if pc == 1 and s.eng[0].pc == 2:
@@ -274,8 +277,8 @@ def test_v4_jmp_not_pin():
         s, h = _run("jmp !pin, yes\nno: jmp no\nnop\nyes: jmp yes", 0, execctrl=0 << 16)
         for _ in range(3):
             s.step(uio_in=level)          # through the 2-flop synchronizer (R10)
-        h.wr(0x00, 1)
-        for _ in range(8):
+        s.host_write_reg(0x00, 1)         # not h.wr: it would step with the pin low
+        for _ in range(8 * SLOT_CLKS):
             s.step(uio_in=level)
         assert s.eng[0].pc == want, (level, s.eng[0].pc)
 
@@ -285,7 +288,7 @@ def test_v4_push_ifnotempty():
     s, h = _run("set x, 5\nin x, 4\npush ifnotempty\npush ifnotempty\nend: jmp end", 0,
                 shiftctrl=0)
     h.wr(0x00, 1)
-    for _ in range(12):
+    for _ in range(12 * SLOT_CLKS):
         s.step()
     assert s.rx[0].level == 1
     assert s.eng[0].isr_count == 0
@@ -295,7 +298,7 @@ def test_v4_set_16bit():
     """SET takes a 16-bit immediate for x and y; pins/pindirs/stuff stay 8-bit."""
     s, h = _run("set x, 50000\nset y, 0xFFFF\nend: jmp end", 0)
     h.wr(0x00, 1)
-    for _ in range(6):
+    for _ in range(6 * SLOT_CLKS):
         s.step()
     assert (s.eng[0].x, s.eng[0].y) == (50000, 0xFFFF)
     for bad in ("set pins, 256", "set x, 65536", "pull ifnotempty", "push iffull ifnotempty"):

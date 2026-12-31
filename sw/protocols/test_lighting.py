@@ -21,7 +21,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from proto import sigrok  # noqa: E402
-from proto.bench import CLK_HZ, Bench, Capture  # noqa: E402
+from proto.bench import CLK_HZ, G, Bench, Capture  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not sigrok.available(), reason="sigrok-cli not installed")
 
@@ -54,6 +54,12 @@ WS_PERIOD = 15000                       # reset: 300 us
 WS_CFG = dict(pins=dict(side_base=PIN), period=WS_PERIOD, own=[PIN],
               shift=dict(autopull=True, out_right=False, pull_thresh=24))
 WS_COLORS = [(0xFF, 0x00, 0x00), (0x00, 0xFF, 0x00), (0x12, 0x34, 0x56), (0xA5, 0x0F, 0xC3)]
+
+
+def ws_fw():
+    """The delays are in slots: 20 clks high per half with 2- or 4-clk slots."""
+    src = fw("ws2812_tx")
+    return src if G == 2 else src.replace(".define H 9 ", ".define H 4 ").replace(".define L 10", ".define L 4")
 
 
 def ws_word(r, g, b):
@@ -105,22 +111,22 @@ def check_ws2812(src):
 def test_ws2812_tx():
     """WS2812B: two frames (4 LEDs, then 2) in GRB order; sigrok decodes the RGB
     colors and one RESET per frame; every high/low time is in the datasheet band."""
-    st = check_ws2812(fw("ws2812_tx"))
+    st = check_ws2812(ws_fw())
     print({k: (min(v), max(v)) for k, v in st.items() if v})
 
 
 def test_ws2812_teeth():
     """A 1 held high for 32 clks (0.64 us) still decodes (sigrok's line is 0.625 us),
     but is under the datasheet's 0.65 us T1H minimum."""
-    bad = fw("ws2812_tx").replace("jmp tail        side 1 [19]", "jmp tail        side 1 [11]")
-    assert bad != fw("ws2812_tx")
+    bad = ws_fw().replace("jmp tail        side 1 [H]", f"jmp tail        side 1 [{12 // G - 1}]")
+    assert bad != ws_fw()
     with pytest.raises(AssertionError, match="T1H"):
         check_ws2812(bad)
 
 
 def test_ws2812_teeth_order():
     """Swapping the bit sense (0 long, 1 short) is caught by sigrok's decode."""
-    src = fw("ws2812_tx").replace("jmp !x, zero", "jmp x--, zero")
+    src = ws_fw().replace("jmp !x, zero", "jmp x--, zero")
     with pytest.raises(AssertionError):
         check_ws2812(src)
 
@@ -233,7 +239,7 @@ def check_dali(src, frames=DALI_FRAMES):
     # two frames are the fewest that show the settling time.
     n = len(frames)
     b = Bench(dict(DALI_CFG, source=src, tx=frames))
-    cap = b.run(int(TE * (34 * n + 33 * (n - 1) + 4)), capture=[PIN])
+    cap = b.run(int(TE * (34 * n + 33 * (n - 1) + 4)) + 50 * G, capture=[PIN])     # + start-up slots
     lv = cap.levels[PIN]
 
     rr = runs(lv)
@@ -255,19 +261,19 @@ def check_dali(src, frames=DALI_FRAMES):
     # frame starts: falling edges after >= 4 Te idle, or after the first idle
     # run (the output flop resets to 0, so the capture opens with 1 clk low)
     starts = [s for k, (s, n_, v) in enumerate(rr) if v == 0 and k > 0
-              and (rr[k - 1][0] <= 2 or rr[k - 1][1] * US > 4 * te)]
+              and (rr[k - 1][0] <= 2 * G or rr[k - 1][1] * US > 4 * te)]
     assert len(starts) == n, starts
     stats = {"Te": [], "2Te": [], "settle": []}
     for k, t0 in enumerate(starts):
         t_end = t0 + 34 * TE                                # start bit + 16 bits
         for s, ln, v in rr:
-            if t0 <= s and s + ln <= t_end + 2:
+            if t0 <= s and s + ln <= t_end + G:
                 stats["Te" if ln * US < 1.5 * te else "2Te"].append(ln * US)
         if k + 1 < n:
             stats["settle"].append((starts[k + 1] - t_end) * US)
         else:
             idle = len(lv) - t_end
-            assert all(lv[int(t_end) + 2:]) and idle * US >= 4 * te - 1, "stop condition"
+            assert all(lv[int(t_end) + G + 1:]) and idle * US >= 4 * te - 1, "stop condition"
     for v in stats["Te"]:
         within("Te", v, 0.9 * te, 1.1 * te, "us")
     for v in stats["2Te"]:

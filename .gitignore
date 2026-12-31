@@ -20,3 +20,6 @@ tb/sim_build/
 asic/t6_skeleton/tt/
 asic/t6_skeleton/src/config_merged.json
 asic/t6_skeleton/test/gate_level_netlist.v
+# parallel lockstep runs
+tb/logs/
+tb/results*.xml

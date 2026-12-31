@@ -1,0 +1,18 @@
+[tasks]
+prove
+cover
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 20
+[engines]
+prove: abc pdr
+cover: smtbmc bitwuzla
+[script]
+read -formal slot_sched.v
+read -formal slot_sched_props.v
+prep -top slot_sched_props
+opt -fast
+[files]
+../rtl/slot_sched.v
+slot_sched_props.v

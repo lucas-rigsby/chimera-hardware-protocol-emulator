@@ -348,7 +348,9 @@ class Delay:
 
 
 # ---------------------------------------------------------------- chip bench
-POST_SP = 10                  # clks from the sample to the tseg2 edge check (bit.asm)
+SP_LAT = 8                    # bit.asm samples 4-8 clks after its deadline
+SHORT_T2 = 30                 # segment 2 shorter than this uses bit.asm's t2s path
+POST_SP = 14                  # clks from the sample to the tseg2 edge check (bit.asm)
 NTQ_CHIP = 10                 # chip time quanta per bit (tq = 5/10/20/40 clks)
 FLAG = dict(GO=0, ACK=1, ERR=2, TXP=3, OWN=4, LOST=5, SERR=6, FRM=7)
 
@@ -357,7 +359,7 @@ def chip_timing(bitrate, sp=0.75, sjw=2):
     """Bit-timing constants for can_node/bit.asm (clks)."""
     T = CLK_HZ // bitrate
     tq = T // NTQ_CHIP
-    wsp = round(sp * T)
+    wsp = round(sp * T) - (4 if T < 100 and sp < 0.7 else SP_LAT)
     ws = sjw * tq
     wb = min(ws, T - wsp)
     if T - wsp - wb < POST_SP:          # bit.asm reaches t2 ~POST_SP clks after the
@@ -366,8 +368,8 @@ def chip_timing(bitrate, sp=0.75, sjw=2):
     # anchors (`mov deadline, ~since|null|~null`) land 1 clk later than v3:
     # X is 1 shorter so an anchored sample point is where it was, and the
     # sample -> next-bit constants are 1 longer so each bit stays T clks.
-    d = dict(WS=ws, WB=wb + 1, WA=T - wsp - wb, WT2=T - wsp + 1)
-    assert ws <= wsp and all(0 <= v <= 255 for v in d.values()), d
+    d = dict(WS=ws, WSP=wsp - 1, WSX=wsp - ws - 1, WB=wb + 1, WA=T - wsp - wb, WT2=T - wsp + 1)
+    assert ws <= wsp and all(0 <= v <= 0xFFFF for v in d.values()), d
     return T, wsp - ws - 1, d
 
 
@@ -414,6 +416,7 @@ class CanBench:
     """The chip (engines 0 and 1, 4 IMEM banks) plus reference nodes on one bus.
 
     loop delays in clks: chip = (tx, rx); nodes carry their own (tx, rx)."""
+    FAST = True                       # False: normal mode, for limits.py only
 
     def __init__(self, bitrate, nodes=(), sp=0.75, sjw=2, chip_delay=(3, 3),
                  node_delay=(3, 3), fw_bit=None, fw_frame=None, chip=True):
@@ -424,11 +427,13 @@ class CanBench:
         self.chip = chip
         self.s = s = System()
         self.h = h = Host(s)
+        if self.FAST:
+            h.fast_mode()                               # CAN owns all of IMEM: engines 2, 3 idle
         T, xconst, defs = chip_timing(bitrate, sp, sjw)
         self.T = T
         src0 = fw_bit or (here / "bit.asm").read_text()
         first = assemble(src0, defines=dict(defs, T2E=0))       # labels, then the real pass
-        defs["T2E"] = first.labels["t2e" if defs["WA"] else "t2r"]
+        defs["T2E"] = first.labels["t2s" if defs["WT2"] - 1 < SHORT_T2 else "t2e" if defs["WA"] else "t2r"]
         self.p0 = assemble(src0, defines=defs)
         self.p1 = assemble(fw_frame or (here / "frame.asm").read_text(), origin=128)
         h.wr(0x08, 0b01_01_00_00)                      # banks 0,1 -> E0; 2,3 -> E1
@@ -446,8 +451,6 @@ class CanBench:
         h.wr(b0 + 12, T << 8)                           # PERIOD = bit time
         h.wr(0x09, 1)                                   # CHAIN[0]
         h.own({0: 0})
-        s.host_tx_push(0, xconst)
-        s.step()
         self.tx_queue: list[int] = []
         self.pending: Frame | None = None
         self.rx_words: list[int] = []

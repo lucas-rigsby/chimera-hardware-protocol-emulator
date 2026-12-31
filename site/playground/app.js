@@ -56,7 +56,7 @@ function loadCfg(cfg, blurb) {
   if (cfg.scenario === "record_replay") {
     $("source").value = "; Record and replay (R37): one change per line, \"cycle value\".\n" +
       "; Values are the GPIO0-" + (cfg.n_pins - 1) + " levels after the change.\n" +
-      "; Changes must be at least 4 clks apart. Firmware: sw/programs/record.asm, replay.asm\n" +
+      "; Changes must be at least 16 clks apart. Firmware: sw/programs/record.asm, replay.asm\n" +
       cfg.edges.map(([t, v]) => `${t} ${v}`).join("\n") + "\n";
     delete rest.edges;
   } else {

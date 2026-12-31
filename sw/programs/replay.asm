@@ -5,7 +5,8 @@
 ;
 ; Each change advances the deadline by its delta (`out deadline+`), so replay
 ; time is the running sum of recorded deltas: there is no accumulated drift
-; (R12, R37). The loop is 4 instructions, which sets K = 4.
+; (R12, R37). The loop is 4 instructions, which sets K = 4 turns:
+; 16 clks, or 8 in fast mode.
 ;
 ; Host setup (see sw/iss/iss.py record_replay):
 ;   PINCTRL   = OUT_BASE/OUT_COUNT: the output pins that replay bits 0..n-1
@@ -21,7 +22,7 @@
     mov deadline, null          ; replay time origin
 loop:
     out deadline+, 32           ; autopull the delta; D += delta
-    wait 1 deadline             ; land exactly on the recorded time
+    wait 1 deadline             ; the first turn at or after the recorded time
     out pins, 19                ; autopull the state and drive it
     jmp x--, loop
 end:

@@ -5,8 +5,10 @@
 ;   9600: 5208.33   115200: 434.03   1M: 50   3M: 16.67
 ; SHIFTCTRL: IN right shift, autopush at 32.
 ; Host TX word (once, at start): the start-edge to first-sample offset,
-;   round(PERIOD / 2) - 2 clks (the 2 clks are the wait/mov after the edge
-;   is seen; the 2-flop sync delays edge and samples equally).
+;   round(PERIOD / 2) - 3 clks with 2-clk slots, - 5 with 4-clk slots (the mean
+;   delay from a deadline to the sample; the 2-flop sync delays edge and
+;   samples equally).
+; PATMASK = 1 << 14, PATVAL = 0: the match stamp dates the start edge.
 ; Host RX word per frame: [7:0] data, [8] framing error (stop bit sampled 0).
 ;
 ; Every bit is sampled at mid-bit by deadline (R12), timed from the start
@@ -21,7 +23,7 @@
 .wrap_target
 start:
     wait 0 gpio 14                   ; start bit edge
-    mov deadline, null
+    mov deadline, ~since             ; the edge itself, dated by the R35 match stamp
     mov deadline+, y                 ; D = middle of the start bit
     set x, 7
     wait 1 deadline+                 ; D += PERIOD

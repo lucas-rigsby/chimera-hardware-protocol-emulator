@@ -28,9 +28,10 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from asm.asm import assemble  # noqa: E402
-from iss.iss import ENG_BASE, Host, System  # noqa: E402
+from iss.iss import ENG_BASE, SLOT_CLKS, Host, System  # noqa: E402
 
 CLK_HZ = 50_000_000
+G = SLOT_CLKS                      # R9: pin edges fall on this grid (2 or 4 clks)
 NGPIO = 19
 
 
@@ -90,6 +91,9 @@ class Bench:
         self.prog = assemble(cfg["source"]) if "source" in cfg else cfg["program"]
         self.sys = System()
         self.host = Host(self.sys)
+        self.fast_mode = bool(cfg.get("fast_mode"))        # R9 fast mode: 2-clk turns
+        if self.fast_mode:
+            self.host.fast_mode()
         self.peers: list[Peer] = []
         self.idle = {g: 1 for g in range(NGPIO)}           # pull-ups
         for g, v in cfg.get("idle", {}).items():
@@ -126,7 +130,7 @@ class Bench:
         cap = Capture()
         gpios = capture or range(NGPIO)
         cap.levels = {g: [] for g in gpios}
-        self.host.wr(0x00, 1)
+        self.host.wr(0x00, 1 | self.fast_mode << 8)         # DIVSYNC after a mode change
         drive: dict = {}
         levels = self.resolve(drive)
         for c in range(cycles):

@@ -1,0 +1,1 @@
+../../../rtl/latch_word.v

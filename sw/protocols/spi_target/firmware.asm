@@ -23,44 +23,28 @@
 ;   CPHA 0 first bit: MISO is valid 5 clks after CS# falls, so the controller
 ;   needs a CS# lead (setup) of >= 6 clks (120 ns) for 20 ns of MISO setup.
 .side_set 1 opt pindirs
-.timing lead, lead, 6, 7             ; edge to edge at 4 MHz
+.timing trail, trail, 12, 13         ; one bit at 4 MHz is 12.5 clks; the loop takes 12
     set y, CPHA
     mov x, ~null                     ; reply when the TX FIFO is empty
-done:                                ; wait for CS# high, watching every change
+boot:                                ; wait for CS# high, watching every change
     wait 1 change                    ; (keeps SNAP = the bus state)
     jmp pin, idle
-    jmp done
-idle:                                ; CS# is high and SNAP has seen it
+    jmp boot
+idle:                                ; CS# is high
     mov isr, null      side 0        ; release MISO, drop any partial word
-    jmp !y, idle0
-; ---------------------------------------------------- CPHA 1
-idle1:
     wait 0 gpio 6                    ; selected
     pull noblock       side 1        ; reply word; drive MISO
+    out pins, 1                      ; first bit (early for CPHA 1, which is legal)
     wait 1 change                    ; the CS# fall itself: SNAP := bus
-lead1:
-    wait 1 change                    ; leading edge: shift
-    out pins, 1
+    jmp !y, trail                    ; CPHA 0: the leading edge samples
+    wait 1 change                    ; CPHA 1: leading edge, first bit already out
+    jmp pin, idle
+.wrap_target
+trail:
+    wait 1 change                    ; sampling edge
+    in pins, 1
     jmp pin, idle                    ; it was CS# rising
-    wait 1 change                    ; trailing edge: sample
-    in pins, 1
-    jmp pin, idle
-    jmp !osre, lead1
-    jmp done
-; ---------------------------------------------------- CPHA 0
-idle0:
-    wait 0 gpio 6                    ; selected
-    pull noblock       side 1        ; reply word; drive MISO
-    out pins, 1                      ; first bit before the first edge
-    wait 1 change                    ; the CS# fall itself: SNAP := bus
-lead0:
-    wait 1 change                    ; leading edge: sample
-    jmp pin, idle
-    in pins, 1
-    jmp !osre, trail0                ; bits left to send
-    jmp done
-trail0:
-    wait 1 change                    ; trailing edge: shift
+    wait 1 change                    ; shifting edge
     out pins, 1
     jmp pin, idle
-    jmp lead0
+.wrap

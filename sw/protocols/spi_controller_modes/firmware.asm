@@ -12,27 +12,32 @@
 ; Word size N = 8..32: PULL_THRESH = PUSH_THRESH = N, autopush on, both shifts
 ; left. EXECCTRL: STATUS_SEL = 0 (TX), STATUS_N = 1 (status = TX FIFO empty).
 ;   TX word: left-justified (bit N-1 at bit 31).  RX word: N bits, right-aligned.
-; CS#: falls 4 slots before the first edge, stays low while the TX FIFO has
-; more words (back-to-back words share one CS# assertion), and rises 4 slots
+; CS#: falls 2 slots before the first edge, stays low while the TX FIFO has
+; more words (back-to-back words share one CS# assertion), and rises 2 slots
 ; after the last edge once the TX FIFO is empty.
-; SCK: one bit is 8 slots. CLKDIV 1.0 = 6.25 MHz (each half period 4 clks);
+; SCK: one bit is 2 slots of 2 clks. CLKDIV <= 2 = 6.25 MHz (each half period 4 clks);
 ; CLKDIV 6250 = 1 kHz.
-; MISO is sampled from the pad 2 slots before the sampling edge reaches the
-; pin (the 2-flop sync), i.e. >= 2 slots after the target's shift edge.
+; MISO is sampled from the pad 1 slot before the sampling edge reaches the
+; pin (the 2-flop sync), i.e. as in the full-rate version after the target's shift edge.
 .side_set 1
 .timing bit, bit, 8, 8
     set pins, 8        side IDLE     ; CS# high before it is enabled (no glitch)
     set pindirs, 11    side IDLE     ; MOSI, SCK, CS# outputs; MISO input
 cs_off:
-    set pins, 8        side IDLE [3] ; CS# high
+    set pins, 8        side IDLE [1] ; CS# high
     pull               side IDLE     ; first word of a transfer
-    set pins, 0        side IDLE [3] ; CS# low; lead time
+    set pins, 0        side IDLE [1] ; CS# low; lead time
+.wrap_target
 bit:
-    out pins, 1        side PH_A [3]
-    nop                side PH_B [1]
+    out pins, 1        side PH_A
+    jmp !osre, more    side PH_A
+    nop                side PH_B     ; last bit
     in pins, 1         side PH_B     ; autopush after N bits
-    jmp !osre, bit     side PH_B
     mov x, status      side IDLE     ; all ones if the TX FIFO is empty
-    jmp x--, cs_off    side IDLE [3] ; nothing queued: lag, then CS# high
+    jmp x--, cs_off    side IDLE [1] ; nothing queued: lag, then CS# high
     pull               side IDLE
     jmp bit            side IDLE
+more:
+    nop                side PH_B
+    in pins, 1         side PH_B     ; wraps to the next bit at no cost
+.wrap

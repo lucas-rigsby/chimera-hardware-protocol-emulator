@@ -51,6 +51,7 @@ True
 """
 from __future__ import annotations
 
+import os
 import random
 import sys
 from collections import deque
@@ -239,6 +240,14 @@ class Cfg:
         return (getattr(self, reg) >> lo) & _m(hi - lo + 1)
 
 
+# Clks per engine turn (R9): 4. ISS_SLOT=2 is a study aid, not the chip.
+SLOT = int(os.environ.get('ISS_SLOT', '4'))
+# Fast mode (register 0x0A bit 1): only engines 0 and 1 run, each every 2nd clk.
+# ISS_FAST=1 makes it the reset value, to run the protocol tests in it.
+FAST_RV = int(os.environ.get('ISS_FAST', '0'))
+SLOT_CLKS = 2 if FAST_RV else SLOT     # engine turn at reset: pin edges fall on this grid
+
+
 @dataclass
 class Engine:
     enabled: bool = False
@@ -276,9 +285,23 @@ class Engine:
     rx_last: int = 0
     pin_out: int = 0
     pin_oe: int = 0
-    div_cnt: int = 0
+    div_cnt: int = 1 if FAST_RV else SLOT - 1      # clks until the next slot is due, plus SLOT-1
     div_acc: int = 0
     cfg: Cfg = field(default_factory=Cfg)
+
+
+@dataclass
+class Sample:
+    """What an engine reads in the clk before its commit clk (isa §3)."""
+    fetch_ok: bool = False
+    word: int | None = None
+    tx_empty: bool = True
+    tx_head: int = 0
+    tx_level: int = 0
+    rx_level: int = 0
+    dmem_word: int | None = None
+    dmem_busy: bool = False
+    mstamp: int = 0
 
 
 class _Cycle:
@@ -308,6 +331,9 @@ class System:
         self.eng = [Engine() for _ in range(NENG)]
         self.tx = [Fifo() for _ in range(NENG)]
         self.rx = [Fifo() for _ in range(NENG)]
+        self.samp = [Sample() for _ in range(NENG)]
+        self.fast = self.fast_req = FAST_RV
+        self._late: list = []
         self.txovf = self.rxunf = self.rxovf = 0
         self.irq_flags = self.irq_mask = self.rxie = self.txie = 0
         self.cycle = 0
@@ -413,7 +439,7 @@ class System:
         if a == 0x09:
             return self.chain
         if a == 0x0A:
-            return self.loopback
+            return self.loopback | self.fast_req << 1
         if a == 0x0B:
             return self.dmem_map
         if 0x10 <= a < 0x50:
@@ -444,7 +470,20 @@ class System:
         irq_next = int(bool((self.irq_flags & self.irq_mask) or any(
             ((self.rxie >> i) & 1 and not self.rx[i].empty)
             or ((self.txie >> i) & 1 and not self.tx[i].full) for i in range(NENG))))
-        new = [self._eval_engine(e, gpio, cx) for e in range(NENG)]
+        # Turns (isa §3): engine e commits in cycles with CYCLE % SLOT == e % SLOT and
+        # samples in the clk before. The match stamp runs every clk for every engine.
+        due = [self._due(e, self.cycle) for e in range(NENG)]
+        fast_next = self.fast_req if self.cycle & 3 == 3 else self.fast   # changes on a full round
+        new = [self._eval_engine(e, gpio, cx) if due[e]
+               else self._sample(e) if self._due(e, self.cycle + 1)
+               else replace(self.eng[e], dmem_fresh=False)
+               for e in range(NENG)]
+        for e, old in enumerate(self.eng):
+            if old.enabled:                  # R35 match stamp: rising edge of the pattern match
+                m = (gpio & old.cfg.patmask) == old.cfg.patval
+                if m and not old.mprev:
+                    new[e].mstamp = self.cycle
+                new[e].mprev = m
         # host operations (FIFO full/empty from start of cycle)
         imem_w = []
         for kind, a, v in self._ops:
@@ -499,34 +538,74 @@ class System:
         self.eng = new
         self.sync2, self.sync1 = self.sync1, pad
         self.out_q, self.oe_q, self.host_irq_q = out, oe, irq_next
+        late = [x for x in self._late if due[x[0]]]
+        self._late = [x for x in self._late if not due[x[0]]]
+        for e, a, v in late:                                 # held for the commit clk
+            self._commit_engine(e, a, v)
         for a, v in cx.reg_writes:                           # host wins (isa §3.8)
             self._commit_reg(a, v)
+            # engine state changes only in the engine's own commit cycle
+            for e in self._engines_written(a):
+                if self.fast and e > 1:
+                    continue                                 # parked: the write is dropped
+                if due[e]:
+                    assert not any(x[0] == e for x in late), "R2: engine writes need SLOT clks between them"
+                    self._commit_engine(e, a, v)
+                else:
+                    assert not any(x[0] == e for x in self._late), "R2: engine writes need SLOT clks between them"
+                    self._late.append((e, a, v))
         self.rxovf |= cx.rxovf                               # sticky set wins over W1C
         self.irq_flags = ((self.irq_flags & ~cx.irq_clr) | cx.irq_set) & 0xFF   # set wins
         self.bank_busy = cx.bank_busy
         self.dmem_busy = cx.dmem_busy
+        self.fast = fast_next
         self.cycle = (self.cycle + 1) & M32
         self._ops = []
         return self.outputs()
 
+    def _due(self, e: int, cycle: int) -> bool:
+        """Engine e commits in this cycle."""
+        return cycle & 1 == e if self.fast else cycle % SLOT == e % SLOT
+
     # ------------------------------------------------------------ register writes
-    def _commit_reg(self, a: int, v: int):
+    @staticmethod
+    def _engines_written(a: int) -> list[int]:
+        """Engines whose own state (not config) a register write changes."""
         if a == 0x00:
-            for e, en in enumerate(self.eng):
-                en.enabled = bool((v >> e) & 1)
-                if (v >> (4 + e)) & 1:                       # RESTART
-                    en.pc = en.cfg.g("execctrl", 7, 0)
-                    en.isr = en.osr = en.isr_count = en.delay_cnt = 0
-                    en.osr_count = 32
-                    en.stalled = en.irq_wait_armed = False
-                    en.exec_pending = en.exec_from_host = False
-                    en.tx_run = en.rx_run = 0
-                if (v >> (8 + e)) & 1:                       # DIVSYNC
-                    en.div_cnt = en.div_acc = 0
-                if (v >> (12 + e)) & 1:                      # STEP (R26)
-                    assert not en.enabled, "R26: STEP applies to a disabled engine"
-                    en.step_pending = True
-        elif a == 0x01:
+            return list(range(NENG))
+        if 0x10 <= a < 0x50 and (a & 15) in (4, 5, 8, 13):   # PC, INSTR, CRCVAL, DPTR
+            return [(a - 0x10) >> 4]
+        return []
+
+    def _commit_engine(self, e: int, a: int, v: int):
+        en = self.eng[e]
+        k = a & 15
+        if a == 0x00:
+            en.enabled = bool((v >> e) & 1)
+            if (v >> (4 + e)) & 1:                           # RESTART
+                en.pc = en.cfg.g("execctrl", 7, 0)
+                en.isr = en.osr = en.isr_count = en.delay_cnt = 0
+                en.osr_count = 32
+                en.stalled = en.irq_wait_armed = False
+                en.exec_pending = en.exec_from_host = False
+                en.tx_run = en.rx_run = 0
+            if (v >> (8 + e)) & 1:                           # DIVSYNC
+                en.div_cnt, en.div_acc = (1 if self.fast else SLOT - 1), 0
+            if (v >> (12 + e)) & 1:                          # STEP (R26)
+                assert not en.enabled, "R26: STEP applies to a disabled engine"
+                en.step_pending = True
+        elif k == 4:
+            en.pc = v & 0xFF                                 # host jump (isa §6)
+        elif k == 5:
+            check_encoding(v)                                # INSTR (isa §3)
+            en.exec_word, en.exec_pending, en.exec_from_host = v, True, True
+        elif k == 8:
+            en.crc = v & _m(en.cfg.g("crccfg", 4, 0) + 1)
+        else:
+            en.dptr, en.dend, en.dmem_fresh = v & 0x3FF, False, True
+
+    def _commit_reg(self, a: int, v: int):
+        if a == 0x01:
             self.txovf &= ~v & 0xF
             self.rxunf &= ~(v >> 4) & 0xF
             self.rxovf &= ~(v >> 8) & 0xF
@@ -546,7 +625,7 @@ class System:
         elif a == 0x09:
             self.chain = v & 0xF
         elif a == 0x0A:
-            self.loopback = v & 1
+            self.loopback, self.fast_req = v & 1, (v >> 1) & 1
         elif a == 0x0B:
             for b in range(2):
                 old, new = self.dmem_owner(b), (v >> (2 * b)) & 3
@@ -556,12 +635,7 @@ class System:
         elif 0x10 <= a < 0x50:
             e, k = (a - 0x10) >> 4, (a - 0x10) & 15
             en, c = self.eng[e], self.eng[e].cfg
-            if k == 4:
-                en.pc = v & 0xFF                             # host jump (isa §6)
-                return
-            if k == 5:
-                check_encoding(v)                            # INSTR (isa §3)
-                en.exec_word, en.exec_pending, en.exec_from_host = v, True, True
+            if k in (4, 5):
                 return
             if k >= 14:                                      # reserved (regmap)
                 return
@@ -588,8 +662,6 @@ class System:
                 c.crccfg = v & 0xFF
             elif k == 7:
                 c.crcpoly = v
-            elif k == 8:
-                en.crc = v & _m(c.g("crccfg", 4, 0) + 1)
             elif k == 9:
                 assert 1 <= (v & 0xF) <= 8, "R23: stuff run length 1-8"
                 assert (v >> 4) & 1 or (v & 0xF) >= 2, \
@@ -601,22 +673,36 @@ class System:
                 c.patval = v & 0x7FFFF
             elif k == 12:
                 c.period = v & 0xFFFFFF          # R12: 16.8 fixed point
-            elif k == 13:
-                en.dptr, en.dend, en.dmem_fresh = v & 0x3FF, False, True
 
     # ------------------------------------------------------------ engine
-    @staticmethod
-    def _slot(en: Engine) -> bool:
+    def _slot(self, en: Engine) -> bool:
         """isa.md §3.1: divider slot this cycle (updates en's divider state)."""
         if not en.enabled:
             return False
-        if en.div_cnt == 0:
-            acc = en.div_acc + ((en.cfg.clkdiv >> 8) & 0xFF)
-            en.div_acc = acc & 0xFF
-            en.div_cnt = ((en.cfg.clkdiv >> 16) or 65536) - 1 + (acc >> 8)
-            return True
-        en.div_cnt -= 1
-        return False
+        T = 2 if self.fast else SLOT
+        if en.div_cnt > T - 1:
+            en.div_cnt -= T
+            return False
+        n, frac = (en.cfg.clkdiv >> 16) or 65536, (en.cfg.clkdiv >> 8) & 0xFF
+        if n < T:                                            # CLKDIV < T: every turn
+            n, frac, en.div_acc, en.div_cnt = T, 0, 0, T - 1
+        acc = en.div_acc + frac
+        en.div_acc = acc & 0xFF
+        en.div_cnt += n - T + (acc >> 8)
+        return True
+
+    def _sample(self, e: int) -> Engine:
+        """The clk before engine e commits: read the instruction word, the FIFO
+        status and head, the DMEM word and the match stamp. No state changes."""
+        en = self.eng[e]
+        bank = en.pc >> 6
+        tx = self.tx[e]
+        self.samp[e] = Sample(
+            fetch_ok=self.bank_owner(bank) == e and not (self.bank_busy >> bank) & 1,
+            word=self.imem[en.pc], tx_empty=tx.empty, tx_head=tx.q[0] if tx.q else 0,
+            tx_level=tx.level, rx_level=self.rx[e].level, dmem_word=self.dmem[en.dptr],
+            dmem_busy=bool((self.dmem_busy >> (en.dptr >> 9)) & 1), mstamp=en.mstamp)
+        return replace(en)
 
     def _eval_engine(self, e: int, gpio: int, cx: _Cycle) -> Engine:
         old = self.eng[e]
@@ -624,15 +710,10 @@ class System:
         bank = old.pc >> 6
         if old.enabled:
             assert self.bank_owner(bank) == e, f"R7: engine {e} pc {old.pc} outside its banks"
-        fetch_ok = self.bank_owner(bank) == e and not (self.bank_busy >> bank) & 1
+        fetch_ok = self.samp[e].fetch_ok
         slot = self._slot(en)
         host_issue = not old.enabled and (old.step_pending or (old.exec_pending and old.exec_from_host))
         en.dmem_fresh = False            # R36: only events of this cycle count next cycle
-        if old.enabled:                  # R35 match stamp: rising edge of the pattern match
-            m = (gpio & old.cfg.patmask) == old.cfg.patval
-            if m and not old.mprev:
-                en.mstamp = self.cycle
-            en.mprev = m
         if (slot or host_issue) and fetch_ok:
             if host_issue:
                 en.step_pending = False
@@ -652,7 +733,7 @@ class System:
         if from_exec:
             w = old.exec_word
         else:
-            w = self.imem[old.pc]
+            w = self.samp[e].word
             assert w is not None, f"R1: engine {e} fetched undefined IMEM[{old.pc}]"
         check_encoding(w)
         ins = Instr.decode(w)
@@ -667,6 +748,7 @@ class System:
         crc_src, crc_w, crc_msb = g("crccfg", 7, 6), g("crccfg", 4, 0) + 1, bool(g("crccfg", 5, 5))
         st_n, st_ones = g("stuffctrl", 3, 0), bool(g("stuffctrl", 4, 4))
         txf, pushf = self.tx[e], self._push_target(e)
+        sm = self.samp[e]
         pattern_ok = (gpio & c.patmask) == c.patval
         stall = False
         next_pc = None
@@ -684,10 +766,10 @@ class System:
             """R36 read clk: a pull waits one clk after a DPTR write, own DMEM push,
             or host access to the bank in the previous cycle."""
             dmem_check()
-            return not old.dmem_fresh and not (self.dmem_busy >> (old.dptr >> 9)) & 1
+            return not old.dmem_fresh and not sm.dmem_busy
 
         def dmem_pull_word() -> int:
-            w = self.dmem[old.dptr]
+            w = sm.dmem_word
             assert w is not None, f"R7: engine {e} pulled unwritten DMEM[{old.dptr}]"
             en.dptr, wrapped = self._dptr_next(e, old.dptr)
             en.dend = en.dend or wrapped
@@ -819,10 +901,10 @@ class System:
                         else:
                             stall = True
                             self._stat("dmem_read_clk")
-                    elif txf.empty:
+                    elif sm.tx_empty:
                         stall = True
                     else:
-                        osr, cnt = txf.q[0], 0
+                        osr, cnt = sm.tx_head, 0
                         pops.append(txf)
                         self._stat("autopull")
                 if not stall:
@@ -880,26 +962,26 @@ class System:
                     else:
                         stall = True
                         self._stat("dmem_read_clk")
-                elif txf.empty:
+                elif sm.tx_empty:
                     if block:
                         stall = True
                     else:
                         en.osr, en.osr_count = old.x, 0
                 else:
-                    en.osr, en.osr_count = txf.q[0], 0
+                    en.osr, en.osr_count = sm.tx_head, 0
                     pops.append(txf)
                     self._stat("pull")
         elif op == 5:                                                # MOV
             dest, mop, src = ins.f(18, 15), ins.f(14, 13), ins.f(12, 9)
             if src == 4:
-                lvl = (self.rx[e] if g("execctrl", 26, 26) else txf).level
+                lvl = sm.rx_level if g("execctrl", 26, 26) else sm.tx_level
                 v = M32 if lvl < g("execctrl", 30, 27) else 0
             elif src == 8:
                 v = cyc                                              # R35 time
             elif src == 9:
                 v = read_delta()
             elif src == 10:
-                v = (cyc - old.mstamp) & M32                         # R35 since                                     # R35 delta
+                v = (cyc - sm.mstamp) & M32                         # R35 since                                     # R35 delta
             else:
                 v = {0: _rot32(gpio, in_base), 1: old.x, 2: old.y, 3: 0, 5: old.isr,
                      6: old.osr, 7: old.crc}[src]
@@ -1034,7 +1116,15 @@ class Host:
 
     def wr(self, addr, value):
         self.s.host_write_reg(addr, value)
-        self.s.step()
+        for _ in range(2 if self.s.fast else SLOT):   # engine writes: one turn apart (R2)
+            self.s.step()
+
+    def fast_mode(self):
+        """Fast mode on, with every engine disabled (R9)."""
+        self.wr(0x0A, 2)
+        for _ in range(4):
+            self.s.step()
+        assert self.s.fast
 
     def rd(self, addr) -> int:
         v = self.s.host_read_reg(addr)
@@ -1228,7 +1318,10 @@ def replay_error(in_edges, out_edges):
     return True, (max(offs) - min(offs)) if offs else 0
 
 
-def rand_trace(rng: random.Random, n_changes: int, n_pins=2, k=4, max_gap=3000):
+R37_K = 4 * SLOT_CLKS       # closest legal spacing: replay's 4-instruction loop
+
+
+def rand_trace(rng: random.Random, n_changes: int, n_pins=2, k=R37_K, max_gap=3000):
     """Legal R37 stimulus: changes >= k clks apart, each a different value."""
     t, v, out = 0, 0, []
     for _ in range(n_changes):
@@ -1254,38 +1347,41 @@ def ex_r8_jmp():
     """R8: X=3, `jmp x-- 0`-style loop taken 3 times, falls through, X=0xFFFFFFFF."""
     s, h, _ = _sys_with("set x, 3\nloop: jmp x--, loop\nend: jmp end")
     h.wr(0x00, 1)
-    for _ in range(10):
+    for _ in range(10 * SLOT_CLKS):
         s.step()
     return s.eng[0].x, s.eng[0].pc
 
 
 def ex_r9_clkdiv():
-    """R9: CLKDIV 434+7/256 -> 10 slot intervals span exactly 4340 clks."""
+    """R9: CLKDIV 434+7/256 -> 10 slot intervals span 4340 clks: each slot falls on
+    the engine's first turn at or after its due clk, so the error never adds up."""
     s, h, _ = _sys_with("loop: jmp loop", clkdiv=434 << 16 | 7 << 8)
     h.wr(0x00, 1 | 1 << 8)
     slots = []
     for c in range(5000):
-        if s.eng[0].div_cnt == 0 and s.eng[0].enabled:
-            slots.append(c)
+        before = s.eng[0].div_cnt
         s.step()
+        if s.eng[0].div_cnt > before:             # reloaded: a slot in this cycle
+            slots.append(c)
     return slots[10] - slots[0]
 
 
 def ex_r10_loop():
     """R10: external loopback uio[0]->uio[1]; `set pins,1` then `wait 1 pin 0`
-    (IN_BASE=1) releases exactly 3 clks after the set issues."""
+    (IN_BASE=1) releases exactly 4 clks after the set issues (3 clks through the
+    pads and synchronizer, then the engine's next turn)."""
     s, h, _ = _sys_with("set pindirs, 1\nset pins, 1\nwait 1 pin 0\nend: jmp end",
                         pinctrl=1 << 16 | 1 << 20)
     h.own({0: 0})
     h.wr(0x00, 1)
     out = s.outputs()
     set_cycle = release = None
-    for c in range(20):
+    for c in range(40):
         pc = s.eng[0].pc
-        if pc == 1 and set_cycle is None:
-            set_cycle = c
         loop = (out["uio_out"] & 1) << 1
         out = s.step(uio_in=loop)
+        if pc == 1 and s.eng[0].pc == 2:
+            set_cycle = c
         if pc == 2 and s.eng[0].pc == 3:
             release = c
             break
@@ -1293,7 +1389,9 @@ def ex_r10_loop():
 
 
 def ex_r12_timer():
-    """R12: out deadline (500) ; wait deadline ; set pins,1 -> pin rises 503 clks after OUT (v4: D = CYCLE + 1 + 500)."""
+    """R12: out deadline (500) ; wait deadline ; set pins,1 -> pin rises 509 clks after
+    OUT (505 in fast mode): D = CYCLE + 1 + 500, the wait releases on the first turn
+    at or after D, the set issues one turn later and the pin follows 1 clk after."""
     s, h, _ = _sys_with("pull\nout deadline, 32\nwait 1 deadline\nset pins, 1\nend: jmp end",
                         pinctrl=8 << 11 | 1 << 16)
     h.own({8: 0})
@@ -1325,7 +1423,7 @@ def ex_r13_crc_engine():
             s.step()
         s.host_tx_push(0, b)
         s.step()
-    for _ in range(40):
+    for _ in range(40 * SLOT_CLKS):
         s.step()
     return s.eng[0].crc ^ 0xFFFFFFFF
 
@@ -1338,12 +1436,11 @@ def ex_r23_stuff_engine():
     s.host_tx_push(0, 0)
     s.step()
     h.wr(0x00, 1)
-    s.step()                                   # set stuff
     line = []
-    for c in range(40):
+    for c in range(40 * SLOT_CLKS):
         pc = s.eng[0].pc
         o = s.step()
-        if pc == 1:                            # sample right after each OUT
+        if pc == 1 and s.eng[0].pc == 2:       # sample right after each OUT
             line.append((o["uo_out"] >> 2) & 1)
         if len(line) == 7:
             break
@@ -1352,7 +1449,8 @@ def ex_r23_stuff_engine():
 
 def ex_r24_timeout():
     """R24: `out deadline,32` (5000), then `wait pattern, timeout` with no match ->
-    releases exactly 5001 clks after the OUT (v4: D = CYCLE + 1 + 5000), with TIMEOUT=1."""
+    releases on the first turn at or after D = CYCLE + 1 + 5000, which is 5004 clks
+    after the OUT (5002 in fast mode), with TIMEOUT=1."""
     s, h, _ = _sys_with("pull\nout deadline, 32\nwait 1 pattern, timeout\nend: jmp end")
     h.wr(ENG_BASE(0) + 10, 0b11)
     h.wr(ENG_BASE(0) + 11, 0b10)
@@ -1373,7 +1471,7 @@ def ex_r24_timeout():
 
 def ex_r12_period():
     """R12: PERIOD 434+7/256 -> 1000 consecutive `wait deadline+` releases span
-    exactly 434 027 clks (drift-free 115 200-baud timing)."""
+    434 027 clks to within one turn (drift-free 115 200-baud timing)."""
     s, h, _ = _sys_with("mov deadline, null\nloop: wait 1 deadline+\njmp loop")
     h.wr(ENG_BASE(0) + 12, 434 << 8 | 7)
     h.wr(0x00, 1)
@@ -1390,7 +1488,8 @@ def ex_r12_period():
 
 def ex_r35_delta():
     """R35: GPIO3 toggles at pad cycles 1000 and 1450; `wait change ; in delta,32 ;
-    push` (PATMASK bit 3) pushes two deltas, the second exactly 450."""
+    push` (PATMASK bit 3) pushes two deltas, the second 450 to within one turn (448;
+    450 in fast mode). `since` is exact: see ex_r35_since."""
     s, h, _ = _sys_with("loop: wait 1 change\nin delta, 32\npush\njmp loop")
     h.wr(ENG_BASE(0) + 10, 1 << 3)
     h.wr(0x00, 1)
@@ -1416,7 +1515,7 @@ def ex_r35_since():
     while s.cycle < t0 + 1200:
         s.step(uio_in=(1 << 3) if s.cycle - t0 >= 1000 else 0)
     e = s.eng[0]
-    return (e.y - 1 - e.x) - t0          # edge cycle; `mov y, time` runs 1 clk after `mov x, since`
+    return (e.y - SLOT_CLKS - e.x) - t0  # edge cycle; `mov y, time` runs 1 turn after `mov x, since`
 
 
 def ex_r36_dmem():
@@ -1450,7 +1549,7 @@ def ex_r25_chain():
                         "set x, 9\nmov isr, x\npush\nend: jmp end")
     h.wr(0x09, 1)
     h.wr(0x00, 1)
-    for _ in range(20):
+    for _ in range(20 * SLOT_CLKS):
         s.step()
     return list(s.tx[1].q), s.rx[0].level
 
@@ -1459,7 +1558,8 @@ def ex_r26_step():
     """R26: `set x,5 ; jmp 0`, step once -> X=5, PC=1."""
     s, h, _ = _sys_with("set x, 5\njmp 0")
     h.wr(0x00, 1 << 12)
-    s.step()
+    for _ in range(SLOT_CLKS):
+        s.step()
     return h.rd(DBG_BASE(0)), h.rd(ENG_BASE(0) + 4)
 
 
@@ -1493,6 +1593,8 @@ def ex_r6_irq():
     s, h, _ = _sys_with("irq set 3\nend: jmp end")
     h.wr(0x03, 0x08 << 8)
     h.wr(0x00, 1)
+    while not s._due(0, s.cycle):                # to the clk the IRQ instruction commits in
+        s.step()
     rise = None
     for c in range(1, 5):
         if s.step()["uo_out"] & 2:
@@ -1517,7 +1619,7 @@ def ex_r3_banks():
     assert len(p.words) == 100
     h.load(0, p)
     h.wr(0x00, 1)
-    for _ in range(120):
+    for _ in range(120 * SLOT_CLKS):
         s.step()
     return s.eng[0].pc
 
@@ -1529,7 +1631,7 @@ def ex_r8_exec():
     s.host_tx_push(0, encode_set("y", 9))
     s.step()
     h.wr(0x00, 1)
-    for _ in range(8):
+    for _ in range(8 * SLOT_CLKS):
         s.step()
     y, pc = s.eng[0].y, s.eng[0].pc
     h.wr(0x00, 0)
@@ -1539,12 +1641,18 @@ def ex_r8_exec():
 
 
 def ex_r37_record_replay():
-    """R37: a trace with the closest legal spacing (4 clks), a 20 000-clk gap, and
-    both pins changing together replays with every edge at recorded time + a
-    constant offset (error 0 clks in simulation)."""
-    trace = [(10, 1), (14, 3), (18, 2), (60, 0), (20060, 1), (20064, 0)]
-    i, o = record_replay(trace)
-    return replay_error(i, o)
+    """R37: a trace with the closest legal spacing (K = 16 clks, 8 in fast mode), a
+    20 000-clk gap, and both pins changing together replays with every edge at recorded
+    time + a constant offset, to within one turn."""
+    k = R37_K
+    trace = [(10, 1), (10 + k, 3), (10 + 2 * k, 2), (60 + 2 * k, 0), (20060, 1), (20060 + k, 0)]
+    same, err = replay_error(*record_replay(trace))
+    return same, err < SLOT_CLKS
+
+
+def _by_mode(normal, fast):
+    """Expected value in normal mode and in fast mode (R9)."""
+    return fast if FAST_RV else normal
 
 
 # (callable, expected result, why)
@@ -1556,16 +1664,16 @@ DIRECTED = [
     (ex_r8_jmp, (0xFFFFFFFF, 2), "R8 jmp x-- example"),
     (ex_r8_exec, (9, 2, 6, False), "R8 MOV EXEC and R14 INSTR"),
     (ex_r9_clkdiv, 4340, "R9 115200-baud divider example"),
-    (ex_r10_loop, 3, "R10 loopback example: 3 clks"),
-    (ex_r12_timer, 503, "R12 deadline example: 503 clks"),
-    (ex_r12_period, 434027, "R12 drift-free PERIOD: 1000 periods = 434 027 clks"),
-    (ex_r35_delta, 450, "R35 delta timestamp example"),
+    (ex_r10_loop, 4, "R10 loopback example: 4 clks"),
+    (ex_r12_timer, _by_mode(509, 505), "R12 deadline example: 509 clks"),
+    (ex_r12_period, _by_mode(434024, 434026), "R12 drift-free PERIOD: 1000 periods = 434 027 clks"),
+    (ex_r35_delta, _by_mode(448, 450), "R35 delta timestamp example"),
     (ex_r35_since, 1002, "R35 pattern-match stamp dates an edge seen while busy"),
     (ex_r36_dmem, (0x1234, 6), "R36 DMEM pull example"),
-    (ex_r37_record_replay, (True, 0), "R37 record and replay, exact in simulation"),
+    (ex_r37_record_replay, (True, True), "R37 record and replay, exact to one turn"),
     (ex_r13_crc_engine, 0xCBF43926, "R13 CRC-32 check value through an engine"),
     (ex_r23_stuff_engine, [0, 0, 0, 0, 0, 1, 0], "R23 stuffing example on a pin"),
-    (ex_r24_timeout, (5001, True), "R24 timeout example"),
+    (ex_r24_timeout, (_by_mode(5004, 5002), True), "R24 timeout example"),
     (ex_r25_chain, ([7, 8, 9], 0), "R25 chaining"),
     (ex_r26_step, (5, 1), "R26 STEP example"),
     (ex_r27_wired_and, (1, 0), "R27 wired-AND loopback"),

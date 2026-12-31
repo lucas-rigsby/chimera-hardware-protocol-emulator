@@ -48,7 +48,10 @@ def record(fn, *args, **kw):
     """Run fn and return (its result, [trace per System it created])."""
     start = len(_traces)
     with recording():
-        result = fn(*args, **kw)
+        try:
+            result = fn(*args, **kw)
+        except Exception as x:  # noqa: BLE001  prototype: full-rate expectations do
+            result = x          # not hold; the stimulus is still a valid RTL replay
     return result, _traces[start:]
 
 

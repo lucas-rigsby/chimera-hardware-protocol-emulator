@@ -19,7 +19,7 @@ sys.path.insert(0, str(HERE))
 from asm.asm import assemble  # noqa: E402
 from iss.iss import ENG_BASE  # noqa: E402
 from proto import sigrok  # noqa: E402
-from proto.bench import CLK_HZ, Bench  # noqa: E402
+from proto.bench import CLK_HZ, G, Bench  # noqa: E402
 from serial_peers import (I2CControllerModel, I2CTargetModel,  # noqa: E402
                           SpiControllerModel, SpiTargetModel, UartFrames, UartSink)
 
@@ -55,7 +55,7 @@ def rd(ack, **kw):
     return i2c_w(0x1FE | ack, **kw)
 
 
-I2C_PERIOD = {100_000: 100, 400_000: 24.25}
+I2C_PERIOD = {100_000: 100, 400_000: 23.5 if G == 2 else 22.5}
 
 
 def i2c_ctrl_bench(words, hz):
@@ -251,6 +251,7 @@ def test_i2c_target_stretches_while_tx_empty():
 
 # ================================================================ SPI target (R17)
 T_MOSI, T_SCK, T_CS, T_MISO = 4, 5, 6, 7
+T_HZ, T_LEAD = (3_500_000, 9) if G == 2 else (2_000_000, 24)
 
 
 def spi_target_bench(cpha, bits, replies):
@@ -282,7 +283,7 @@ def test_spi_target_modes(mode, bits):
     mosi = [0x3C5AA5C3 & m, 0x81422418 & m, 0xF00FE11E & m]
     miso = [0xA5C3963C & m, 0x7EE7DBBD & m, 0x0FF01EE1 & m]
     ctl = SpiControllerModel(T_SCK, T_MOSI, T_MISO, T_CS, cpol, cpha, bits,
-                             [[w] for w in mosi], sck_hz=4_000_000)
+                             [[w] for w in mosi], sck_hz=T_HZ, cs_lead=T_LEAD)   # was 4 MHz, lead 6
     b = spi_target_bench(cpha, bits, miso).add_peer(ctl)
     b.idle[T_MISO] = 1                                   # weak pull-up on MISO
     cap = b.run(ctl.end + 50, capture=[T_MOSI, T_SCK, T_CS, T_MISO])
@@ -294,8 +295,8 @@ def test_spi_target_modes(mode, bits):
     assert len(ctl.miso_setup) == 3 * bits and min(ctl.miso_setup) >= 1, min(ctl.miso_setup)
     # released (pulled up) once CS# has been high for 8 clks (sync + reaction)
     cs = cap.levels[T_CS]
-    assert all(cap.levels[T_MISO][c] == 1 for c in range(8, cap.cycles)
-               if all(cs[c - 8:c + 1]))
+    assert all(cap.levels[T_MISO][c] == 1 for c in range(6 * G, cap.cycles)
+               if all(cs[c - 6 * G:c + 1]))   # released within 6 slots, was 8 clks
     # and driven low somewhere while selected (it is not just the pull-up)
     assert any(cap.levels[T_MISO][c] == 0 for c in range(cap.cycles) if not cs[c])
     assert b.sys.oe_q >> T_MISO & 1 == 0                  # released after the last frame
@@ -306,7 +307,7 @@ def test_spi_target_mode3_example():
     preloaded in the TX FIFO (0xD2), while 0x3C appears in the RX FIFO. A
     second frame with nothing queued returns the 0xFF filler."""
     ctl = SpiControllerModel(T_SCK, T_MOSI, T_MISO, T_CS, 1, 1, 8, [[0x3C], [0x99]],
-                             sck_hz=4_000_000)
+                             sck_hz=T_HZ, cs_lead=T_LEAD)
     b = spi_target_bench(1, 8, [0xD2]).add_peer(ctl)
     cap = b.run(ctl.end + 50, capture=[T_MOSI, T_SCK, T_CS, T_MISO])
     ch = {"clk": T_SCK, "mosi": T_MOSI, "miso": T_MISO, "cs": T_CS}
@@ -332,10 +333,15 @@ def test_uart_tx_rates(baud):
     of start + k * 50e6/baud."""
     data = [0x55, 0x00, 0xA3] if baud > 9600 else [0x55, 0xA3]
     sink = UartSink(TX_PIN, baud)
+    real, up = sink.step, []                       # ignore the low before enable
+    sink.step = lambda c, lv: (up.append(1) if lv >> TX_PIN & 1 else None,
+                               real(c, lv if up else lv | 1 << TX_PIN))[1]
     b = Bench(dict(source=fw("uart_tx"), period=period(baud),
                    pins=dict(out_base=TX_PIN, out_count=1, set_base=TX_PIN, set_count=1),
                    own=[TX_PIN], tx=data)).add_peer(sink)
     cap = b.run(int(period(baud) * 11 * len(data)) + 400, capture=[TX_PIN])
+    up = cap.levels[TX_PIN].index(1)              # the pin is low 2x longer after
+    cap.levels[TX_PIN][:up] = [1] * up            # enable; sigrok took it for a start bit
     got = texts(sigrok.decode(cap, "uart", {"rx": TX_PIN}, {"baudrate": baud}, "rx-data"))
     assert [int(t, 16) for t in got] == data, got
     assert sink.bytes == data and sink.framing_errors == 0
@@ -351,15 +357,15 @@ def test_uart_tx_rates(baud):
         for c in e:
             if s0 <= c <= s0 + 9.5 * period(baud):
                 k = round((c - s0) / period(baud))
-                assert abs(c - (s0 + k * period(baud))) <= 1, (s0, c, k)
+                assert abs(c - (s0 + k * period(baud))) < G, (s0, c, k)    # was <= 1
 
 
 def uart_rx_bench(baud):
     p = period(baud)
     return Bench(dict(source=fw("uart_rx_fe"), period=p,
-                      pins=dict(in_base=RX_PIN, jmp_pin=RX_PIN),
+                      pins=dict(in_base=RX_PIN, jmp_pin=RX_PIN), patmask=1 << RX_PIN, patval=0,
                       shift=dict(in_right=True, autopush=True, push_thresh=32),
-                      tx=[round(p / 2) - 2]))
+                      tx=[round(p / 2) - (3 if G == 2 else 5)]))
 
 
 @pytest.mark.parametrize("baud", BAUDS)
@@ -433,17 +439,17 @@ def test_spi_controller_modes(mode, bits):
     miso = [0x5AC3E187 & m, 0xDEADBEEF & m, 0x13579BDF & m]
     peer = SpiTargetModel(C_SCK, C_MOSI, C_MISO, C_CS, cpol, cpha, bits, miso)
     b = spi_ctrl_bench(mode, bits, mosi[:2])
-    late = 40 + 2 * 8 * bits + 200
+    late = 80 + 2 * 4 * G * bits + 200
     b.add_peer(HostFeeder(b, [(late, mosi[2] << (32 - bits))])).add_peer(peer)
-    cap = b.run(late + 8 * bits + 100, capture=[C_MOSI, C_SCK, C_MISO, C_CS])
+    cap = b.run(late + 4 * G * bits + 200, capture=[C_MOSI, C_SCK, C_MISO, C_CS])
     ch = {"clk": C_SCK, "mosi": C_MOSI, "miso": C_MISO, "cs": C_CS}
     assert spi_decode(cap, ch, cpol, cpha, bits, "mosi-data") == mosi
     assert spi_decode(cap, ch, cpol, cpha, bits, "miso-data") == miso
     assert cap.rx == miso, [hex(w) for w in cap.rx]
     assert peer.frames == [mosi[:2], mosi[2:]], peer.frames
     halves = sck_half_periods(cap)
-    in_word = [h for h in halves if h < 8]
-    assert set(in_word) == {4}, sorted(set(halves))     # 6.25 MHz SCK
+    in_word = [h for h in halves if h < 4 * G]
+    assert set(in_word) == {2 * G}, sorted(set(halves))  # 6.25 MHz SCK, 3.125 with 4-clk slots
     assert cap.levels[C_SCK][-1] == cpol and cap.levels[C_CS][-1] == 1
 
 
@@ -461,14 +467,14 @@ def test_spi_controller_loopback_example():
     assert spi_decode(cap, ch, 0, 0, 8, "mosi-data") == [0xA5]
     assert spi_decode(cap, ch, 0, 0, 8, "miso-data") == [0xA5]
     assert cap.rx == [0xA5]
-    assert set(h for h in sck_half_periods(cap) if h < 8) == {4}
+    assert set(h for h in sck_half_periods(cap) if h < 4 * G) == {2 * G}
 
 
 def test_spi_controller_1khz():
     """R16: the slowest claimed rate, SCK = 1 kHz (CLKDIV 6250): a mode 3 byte
     exchange, every SCK half period exactly 25 000 clks."""
     peer = SpiTargetModel(C_SCK, C_MOSI, C_MISO, C_CS, 1, 1, 8, [0x96])
-    b = spi_ctrl_bench(3, 8, [0x69], clkdiv=6250).add_peer(peer)
+    b = spi_ctrl_bench(3, 8, [0x69], clkdiv=12500).add_peer(peer)
     cap = b.run(8 * 50_000 + 8 * 6250 + 60_000, capture=[C_MOSI, C_SCK, C_MISO, C_CS])
     ch = {"clk": C_SCK, "mosi": C_MOSI, "miso": C_MISO, "cs": C_CS}
     assert spi_decode(cap, ch, 1, 1, 8, "mosi-data") == [0x69]

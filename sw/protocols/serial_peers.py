@@ -158,7 +158,7 @@ class SpiControllerModel(Peer):
     """
 
     def __init__(self, sck, mosi, miso, cs, cpol, cpha, bits, frames, sck_hz, start=100,
-                 gap_half=4, mosi_delay=3):
+                 gap_half=4, mosi_delay=3, cs_lead=None):
         self.sck, self.mosi, self.miso, self.cs = sck, mosi, miso, cs
         self.bits = bits
         self.pins = (sck, mosi, cs)
@@ -168,6 +168,7 @@ class SpiControllerModel(Peer):
         for words in frames:
             bits_ = [(w >> k) & 1 for w in words for k in range(bits - 1, -1, -1)]
             ev.append((h, 0, cpol, bits_[0] if cpha == 0 else None, False))
+            h += (cs_lead / half - 1) if cs_lead else 0   # CS# fall to first edge, clks
             for i, b in enumerate(bits_):
                 lead, trail = h + 1 + 2 * i, h + 2 + 2 * i
                 nxt = bits_[i + 1] if i + 1 < len(bits_) else None

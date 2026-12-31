@@ -16,8 +16,8 @@
 ;   DMEM_MAP  = the recording banks owned by this engine
 ;   DPTR      = 1 (word 0 is left for the replay header)
 ;
-; The loop is 3 instructions, so changes must be at least 3 clks apart to be
-; stamped exactly; replay's 4-instruction loop sets the overall K = 4 (R37).
+; The loop is 3 instructions, so changes must be at least 3 engine turns apart;
+; replay's 4-instruction loop sets the overall K = 16 clks, 8 in fast mode (R37).
 
     mov y, delta                ; STAMP := now (first delta is from here)
 .wrap_target

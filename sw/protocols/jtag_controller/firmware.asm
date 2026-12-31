@@ -25,14 +25,18 @@
 .side_set 1
 .timing bit, bit, 8, 8
     set pindirs, 7      side 1
-.wrap_target
 cmd:
     pull                side 1        ; header
     out x, 32           side 1        ; x = N - 1 (the next OUT autopulls data)
+.wrap_target
 bit:
-    out pins, 2         side 0 [3]    ; TCK falls; TMS and TDI change
-    nop                 side 1 [1]    ; TCK rises
-    in pins, 1          side 1        ; TDO as it was at the rising edge
-    jmp x--, bit        side 1
+    out pins, 2         side 0        ; TCK falls; TMS and TDI change
+    jmp x--, more       side 0
+    nop                 side 1        ; last cycle
+    in pins, 1          side 1
     push                side 1        ; final (partial or empty) TDO word
+    jmp cmd             side 1
+more:
+    nop                 side 1        ; TCK rises
+    in pins, 1          side 1        ; TDO as it was at the rising edge; wraps to bit
 .wrap

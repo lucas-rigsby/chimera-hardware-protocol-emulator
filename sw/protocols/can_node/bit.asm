@@ -6,8 +6,8 @@
 ; That one pattern is both the positive-phase-error edge (R32 resync, ignored
 ; while we drive dominant ourselves) and arbitration loss at the sample point.
 ;
-; Units: clks. PERIOD = bit time T. The host pushes X = WSP - WS first, where
-; WSP = bit start -> sample point and WS = SJW window. Defines (from the host):
+; Units: clks. PERIOD = bit time T. Defines (from the host):
+;   WSP bit start -> sample point;  WSX  WSP - WS
 ;   WS  SJW * tq                  edge window after the bit start
 ;   WA  T - WSP - WB              sample point -> start of the early-edge window
 ;   WB  min(SJW*tq, T - WSP)      early-edge window before the next bit start
@@ -40,18 +40,15 @@
 .define SERR 6
 .define FRM 7
 
-    pull
-    mov x, osr               ; X = WSP - WS
     set pins, 1
     set pindirs, 1           ; TXD driven, recessive
     mov deadline, null
+.wrap_target
 ew:                          ; bus integration: 11 recessive bits (also after errors)
     set y, 10
 ewl:
     wait 1 deadline+
-    jmp pin, ewk
-    jmp ew
-ewk:
+    jmp !pin, ew
     jmp y--, ewl
 idle:
     mov y, status            ; 0 when a TX frame is queued
@@ -81,11 +78,23 @@ fs:
 bsU:                         ; bit start, no resync this bit
     wait 1 deadline
     out pins, 1
+bsC:
+    jmp !osre, bsU1
+    set y, bsU1              ; where refill returns to
+refill:                      ; OSR used up: D (the bit start) is past, so a
+    wait 0 irq TXP, timeout  ; `wait ..., timeout` is a poll. TIMEOUT = 1 if we are
+    jmp timeout, txr         ; sending data bits
+    mov osr, ~null           ; receiver, or after the CRC: recessive
+    mov pc, y
+txr:
+    mov x, status
+    jmp x--, txe             ; no more words: pret loads the CRC after this sample
+    pull
+txe:
+    mov pc, y
 bsU1:
-    set y, WS
-    mov deadline+, y
-bsx:
-    mov deadline+, x         ; D = sample point
+    set y, WSP
+    mov deadline+, y         ; D = sample point
     jmp stufferr, serr       ; (from the previous sample)
 spP:
     wait 1 irq GO, timeout   ; command from engine 1 (consumed), else wait for the
@@ -106,19 +115,9 @@ sp:
     jmp pattern, patt
 pret:
     jmp !osre, t2
-    wait 0 irq TXP, timeout  ; OSR empty: TIMEOUT = 1 if we are sending data bits
-    jmp timeout, txr
-    mov osr, ~null           ; receiver, or after the CRC: recessive
-    jmp t2
-txr:
-    mov y, status
-    jmp !y, txpl
     mov osr, ::crc           ; data done: send the CRC, MSB first
     out null, 17
     irq clear TXP
-    jmp t2
-txpl:
-    pull
 t2:                          ; phase segment 2: watch for an early edge
     jmp pin, T2E             ; recessive bit: t2e, or t2r when the window is all of seg 2
     set y, WT2               ; dominant bit: no recessive-to-dominant edge
@@ -133,22 +132,25 @@ t2e:
 t2r:
     set y, WB
     mov deadline+, y         ; D = nominal next bit start
-    jmp pin, t2w
-t2x:
-    mov deadline, ~since     ; resync: the next bit started at the edge (R35 stamp),
-    jmp bsU                  ; even if we saw it late
-t2w:
     wait 0 pin 0, timeout
     jmp timeout, bsA
-    jmp t2x
+    mov deadline, ~since     ; resync: the next bit started at the edge (R35 stamp),
+    jmp bsU                  ; even if we saw it late
 txgo:                        ; our SOF: hard sync on it as seen at RXD, like
     out pins, 1              ; every other node (loop delay included)
     wait 0 pin 0
     mov deadline, ~null      ; D = when RXD went dominant (+2 clk synchronizer)
-    jmp bsU1
+    jmp bsC
+t2s:                         ; short segment 2: no early-edge window. An early edge
+    set y, WT2               ; is still dominant at the bit start, where bsA sees it
+    mov deadline+, y         ; and the match stamp dates it
 bsA:                         ; bit start after a recessive bit: watch for a late edge
     wait 1 deadline
     out pins, 1
+    jmp !osre, bsA1
+    set y, bsA1
+    jmp refill
+bsA1:
     set y, WS
     mov deadline+, y         ; D = bit start + SJW window
     wait 1 pattern, timeout  ; someone else's dominant edge, while we are recessive?
@@ -156,6 +158,7 @@ bsA:                         ; bit start after a recessive bit: watch for a late
     mov deadline, ~since     ; phase error <= SJW: the bit started at the edge
     jmp bsU1
 late:
+    set x, WSX
     mov deadline+, x         ; D = sample point
     wait 1 pattern, timeout  ; a later edge (phase error > SJW)?
     jmp timeout, spP
@@ -177,17 +180,14 @@ rearm:
 patt:                        ; recessive sent, dominant read
     wait 1 irq TXP, timeout  ; consumes TXP when set
     jmp timeout, pret        ; not sending data bits: ACK slot, or receiving
-    mov osr, ~null           ; arbitration lost: become a receiver
+    pull noblock             ; arbitration lost: drop the rest of the frame (4
+    pull noblock             ; words at most, the first is already in the OSR);
+    pull noblock             ; the host re-queues it
+    mov osr, ~null           ; become a receiver
     set stuff, 2
     irq clear OWN
     irq set LOST
-drn:
-    mov y, status            ; drop the rest of the frame: the host re-queues it
-    jmp !y, drp
-    jmp pret
-drp:
-    pull
-    jmp drn
+    jmp t2
 serr:
     irq set SERR
 errf:                        ; active error flag: 6 dominant bits
@@ -200,5 +200,5 @@ errf:                        ; active error flag: 6 dominant bits
 ef:
     wait 1 deadline+
     jmp y--, ef
-    set pins, 1
-    jmp ew
+    set pins, 1              ; wraps to ew
+.wrap
