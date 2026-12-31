@@ -23,8 +23,8 @@ expect one folder per layout in `~/eda/tt-local`.
 | Setup, hold violations | 0, 0 (worst hold slack 0.008 ns, fast corner) |
 | LVS | Circuits match uniquely |
 | Foundry KLayout deck | 0 violations, 333 rules |
-| Tiny Tapeout precheck | all other checks pass |
-| Gate-level tests | 4/4 (zero-delay models) |
+| Tiny Tapeout precheck | passes, locally and on GitHub (custom GDS action, PDK e73adb40) |
+| Gate-level tests | 4/4, locally and on GitHub (zero-delay models) |
 
 Known and accepted by the flow: 185 slew and 1 capacitance violations in the slow
 corner. The worst slew is 1.54 times the library limit, on an IMEM SRAM address
