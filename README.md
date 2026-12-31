@@ -65,3 +65,8 @@ make models    # reference model and all protocols, in both modes
 The reference model is the contract. The RTL must match it on every clock cycle,
 and protocol firmware is judged by sigrok's decoders where one exists, not by
 our own code.
+
+## License
+
+Apache License 2.0: see [LICENSE](LICENSE). Third-party files, mainly the SRAM macros
+from IHP's open PDK, are listed in [NOTICE](NOTICE).
