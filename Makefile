@@ -11,7 +11,7 @@ RTL      = $(shell find rtl -name '*.v' | sort)
 FORMAL   = pe_fifo slot_sched latch_word
 BLOCK   ?= all
 
-.PHONY: all lint test formal models site
+.PHONY: all lint test formal models site coverage mutate
 all: lint test formal models
 
 lint:
@@ -32,3 +32,12 @@ models:
 
 site:
 	python3 tools/build_site.py
+
+# how good the tests are: code coverage (Verilator), and small bugs planted in copies of the RTL
+coverage:
+	tools/coverage.sh runs/coverage
+	python3 tools/coverage_report.py runs/coverage/*.dat
+
+MUTATE ?= rtl/engine.v
+mutate:
+	python3 tools/mutate.py --out runs/mutation.json $(MUTATE)

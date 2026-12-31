@@ -423,6 +423,214 @@ async def lockstep_crc_random(dut):
             await t.cycle(pad=pad, **kw)
 
 
+def stream_program(rng, e, spots):
+    """Assembler text for engine e that moves data with every pull, push and pointer
+    form. Jumps go only to the start of a step, so `out dptr`, `out pc` and `mov pc`
+    always see the legal value the step loaded."""
+    n = rng.randint(5, 14)
+    lab = lambda: f"s{rng.randrange(n)}"
+    pc_of = lambda: f"@{rng.randrange(n)}"               # resolved below: labels are not values
+    steps = []
+    for i in range(n):
+        d = rng.choice(["", "", "", f"[{rng.randrange(4)}]"])
+        steps.append(rng.choice([
+            lambda: [f"set x, {rng.choice(spots)}", "mov dptr, x"],
+            lambda: [f"set x, {rng.choice(spots)}", "mov osr, x", "out dptr, 32"],
+            lambda: [f"set y, {pc_of()}", "mov pc, y"],
+            lambda: [f"set y, {pc_of()}", "mov osr, y", "out pc, 32"],
+            lambda: [f"pull {rng.choice(['', 'ifempty'])} {rng.choice(['block', 'noblock', 'noblock'])} {d}"],
+            lambda: [f"push {rng.choice(['', 'iffull', 'ifnotempty'])} {rng.choice(['block', 'noblock'])} {d}"],
+            lambda: ["pull", "push"],
+            lambda: [f"in {rng.choice(['x', 'y', 'osr', 'time', 'pins'])}, {rng.choice([1, 8, 32])} {d}"] * 2,
+            lambda: [f"out {rng.choice(['x', 'y', 'null', 'pins'])}, {rng.choice([1, 8, 32])} {d}"] * 2,
+            lambda: ["set stuff, 7"] + [f"in pins, 1 {d}"] * rng.randint(3, 12),
+            lambda: ["set stuff, 3"] + ["out pins, 1"] * rng.randint(3, 12),
+            lambda: [f"jmp {rng.choice(['dend', 'stufferr', 'stuffed', 'x--', '!osre', 'timeout'])}, {lab()}"],
+            lambda: [f"irq wait {rng.randrange(4)}"],
+            lambda: [f"irq {rng.choice(['set', 'clear'])} {rng.randrange(4)}"],
+            lambda: [f"wait {rng.randrange(2)} irq {rng.randrange(4)}, timeout"],
+            lambda: ["wait 1 change, timeout"],
+            lambda: ["mov deadline, null", f"wait 1 deadline+ {d}"],
+        ])())
+    at, addr = [], 64 * e
+    for st in steps:
+        at.append(addr)
+        addr += len(st)
+    text = "\n".join(f"s{i}:\n" + "\n".join(st) for i, st in enumerate(steps))
+    for i in range(n - 1, -1, -1):
+        text = text.replace(f"@{i}\n", f"{at[i]}\n")
+    return assemble(f".origin {64 * e}\n{text}\n").words, at, addr - 1
+
+
+@cocotb.test()
+async def lockstep_streams(dut):
+    """R4, R6, R8, R14, R23, R25, R36: what the random programs above leave out. DMEM
+    pushes and pulls that wrap the region (one bank or both) and set DEND, `dptr` and
+    `pc` as destinations, `irq wait`, joined and chained FIFOs, stuffing errors,
+    loading one engine's program while others run, and host PC, INSTR, RESTART, DIVSYNC
+    and STEP writes while programs run."""
+    clock(dut)
+    cycles = 500
+    for seed in range(*map(int, os.environ.get("STREAM_SEEDS", "500:524").split(":"))):
+        rng = random.Random(seed)
+        t = Twin(dut)
+        await t.start()
+        n = 2 if t.s.fast else 4
+        engines = rng.sample(range(n), 2)
+        both = rng.random() < 0.4                        # the first engine owns both banks
+        banks = [engines[0], engines[0] if both else engines[1]]
+        await t.wr(0x0B, banks[0] | banks[1] << 2)
+        chain = rng.getrandbits(4) if rng.random() < 0.5 else 0
+        await t.wr(0x09, chain)
+        starts, spots = {}, {}
+        for e in engines:
+            own = [b for b in (0, 1) if banks[b] == e]
+            if own:
+                first, last = 512 * own[0], 512 * own[-1] + 511
+                spots[e] = [first, last] + [rng.randint(last - 20, last) for _ in range(4)]
+                for a in [*range(first, first + cycles // (2 if t.s.fast else 4) + 8), *range(last - 20, last + 1)]:
+                    await t.cycle(dmem=(a, rng.getrandbits(32)))    # R7: no reads of unwritten words
+            else:
+                spots[e] = [0]
+            words, at, hi = stream_program(rng, e, spots[e])
+            starts[e] = at
+            join = rng.choice([0, 0, 1, 2])
+            ones = rng.randrange(2)
+            await t.load(e, words, 64 * e, dict(
+                clkdiv=rng.choice([1 << 16, 1 << 16, rng.randint(4, 9) << 16 | rng.randrange(256) << 8]),
+                execctrl=64 * e | hi << 8 | rng.randrange(2) << 26 | rng.randrange(9) << 27,
+                shiftctrl=rng.randrange(16) | rng.choice([1, 8, 32]) << 4 | rng.choice([1, 8, 32]) << 10
+                | join << 16 | ((rng.randrange(4) << 18) if own else 0),
+                pinctrl=rng.randrange(8) | 1 << 5 | rng.randrange(8) << 20,
+                stuffctrl=rng.randint(1 if ones else 2, 5) | ones << 4, period=rng.randint(1, 30) << 8,
+                patmask=0xFF))
+            await t.wr(ENG_BASE(e) + 13, rng.choice(spots[e]))
+        await t.wr(0x06, sum((rng.choice(engines) + 1) << 3 * p for p in range(10)))
+        en = sum(1 << e for e in engines)
+        await t.wr(0x00, en)
+        pops = [e for e in range(4) if not chain >> e & 1]
+        pushes = [e for e in range(4) if not chain >> ((e - 1) & 3) & 1]
+        pad, busy, c0 = 0, rng.random() < 0.5, t.n
+        loaded = set()
+        poke = rng.choice([1, 1, 0.4])                   # some systems get register writes on most clks
+        while t.n - c0 < cycles:
+            if rng.random() < 0.03:
+                pad = rng.choice([0, 0xFF, rng.getrandbits(8)])
+            r, e, kw = rng.random(), rng.choice(engines), {}
+            if r < 0.10 and pushes:
+                kw["push"] = (rng.choice(pushes), rng.getrandbits(32))
+            elif r < (0.20 if busy else 0.11) and pops:
+                kw["pop"] = rng.choice(pops)
+            elif r < 0.215:                              # any register that is safe to touch in a run
+                kw["rd"] = rng.choice([rng.randrange(0x0C), rng.randrange(0x0C, 0x10),
+                                       ENG_BASE(e) + rng.randrange(16), rng.randrange(0x50, 0x100)])
+            elif r < 0.225 or r > poke:
+                # neighbors of the memory maps; CHAIN and FAST keep their values (R7)
+                a = rng.choice([0x07, 0x09, 0x0A, 0x0C, 0x06, rng.randrange(0x0D, 0x10), 0x50, rng.randrange(0x51, 0x100)])
+                kw["wr"] = (a, chain if a == 0x09 else t.s.fast << 1 | rng.randrange(2) if a == 0x0A else
+                            sum((rng.choice(engines) + 1) << 3 * p for p in range(10)))
+            elif r < 0.23:
+                await t.wr(0x03, rng.getrandbits(4), pad=pad)                    # clear IRQ flags
+                continue
+            elif r < 0.235:
+                await t.wr(0x00, en | rng.choice([1 << 4 + e, 1 << 8 + e, 17 << 4 + e]), pad=pad)
+                continue
+            elif r < 0.24:
+                await t.wr(ENG_BASE(e) + 4, rng.choice(starts[e]), pad=pad)
+                continue
+            elif r < 0.25:                               # INSTR and STEP, engine enabled or stopped
+                off = rng.random() < 0.6
+                if off:
+                    await t.wr(0x00, en & ~(1 << e), pad=pad)
+                word = rng.choice(["wait 1 gpio 3", "wait 0 gpio 3", "push block", "irq set 1", "set pins, 1"])
+                await t.wr(ENG_BASE(e) + 5, assemble(word).words[0], pad=pad)
+                for _ in range(rng.randrange(6)):
+                    await t.cycle(pad=pad)
+                if off:
+                    # single steps that meet a host access to the engine's own memory
+                    for _ in range(4):
+                        await t.cycle(pad=pad, wr=(0x00, en & ~(1 << e) | 1 << 12 + e))
+                        for _ in range(3):
+                            hit = rng.random()
+                            await t.cycle(pad=pad, **(dict(rimem=rng.choice(starts[e])) if hit < 0.3 else
+                                                      dict(rdmem=rng.choice(spots[e])) if hit < 0.6 and e in banks else
+                                                      dict(dmem=(rng.choice(spots[e]), 7)) if hit < 0.7 and e in banks
+                                                      else {}))
+                    await t.wr(0x00, en, pad=pad)
+                continue
+            # load and read back another engine's program meanwhile (R3): it must not cost
+            # the running engines a turn
+            if rng.random() < 0.15:
+                a = 64 * rng.choice([b for b in range(4) if b not in engines]) + rng.randrange(64)
+                if a in loaded and rng.random() < 0.5:
+                    kw["rimem"] = a
+                else:
+                    kw["imem"] = (a, rng.getrandbits(32))
+                    loaded.add(a)
+            await t.cycle(pad=pad, **kw)
+        for a in (*range(0x0C, 0x10), *range(0x4F, 0x71)):       # the debug block and both its edges
+            await t.cycle(rd=a)
+
+
+@cocotb.test()
+async def lockstep_exec(dut):
+    """R8, R14: random legal words run through `mov exec, osr` and through INSTR, on a
+    running and on a stopped engine. Includes MOV to every destination and one EXEC
+    inside another (`mov exec, y`, with y holding a jump)."""
+    clock(dut)
+    for seed in range(600, 608):
+        rng = random.Random(seed)
+        t = Twin(dut)
+        await t.start()
+        e = rng.randrange(2 if t.s.fast else 4)
+        base = 64 * e
+        p = assemble(f""".origin {base}
+            set y, {rng.randrange(2) << 15 | base + 1}
+        loop:
+            pull block
+            mov exec, osr  [{rng.randrange(3)}]
+            in x, 4
+            jmp loop
+        """)
+        srcs = ["pins", "x", "y", "null", "status", "isr", "osr", "crc", "time", "delta", "since"]
+        def word(instr=False):
+            """A legal word. An INSTR can land between `pull` and `mov exec, osr`, so it
+            leaves osr alone, and no jump goes straight to that `mov`."""
+            r = rng.random()
+            if r < 0.2:
+                return "mov exec, y"
+            if r < 0.7:
+                dst = rng.choice(["pins", "x", "pindirs", "isr", "crc", "deadline", "deadline+"]
+                                 + ([] if instr else ["osr"]))
+                return f"mov {dst}, {rng.choice(['', '~', '::'])}{rng.choice(srcs)} [{rng.randrange(3)}]"
+            return rng.choice([f"jmp {base + rng.choice([1, 3, 4])}", "set x, 77", "in y, 8", "push noblock",
+                               "irq set 2", "wait 1 gpio 3", "wait 0 gpio 3", "nop"]
+                              + ([] if instr else ["out x, 4"]))
+        await t.load(e, p.words, base, dict(execctrl=base | base + len(p.words) - 1 << 8,
+                                            shiftctrl=0x0C, pinctrl=8 << 5))
+        await t.wr(0x06, sum((e + 1) << 3 * i for i in range(10)))
+        await t.wr(0x00, 1 << e)
+        for _ in range(12):                              # y holds its jump before any `mov exec, y`
+            await t.cycle()
+        pad = 0
+        for _ in range(250):
+            r = rng.random()
+            if r < 0.1:
+                pad = rng.getrandbits(8)
+            if r < 0.35:
+                await t.cycle(pad=pad, push=(e, assemble(word()).words[0]))
+            elif r < 0.45:                               # INSTR while running
+                await t.wr(ENG_BASE(e) + 5, assemble(word(instr=True)).words[0], pad=pad)
+            elif r < 0.55:                               # INSTR while stopped, with y a legal jump
+                await t.wr(0x00, 0, pad=pad)
+                await t.wr(ENG_BASE(e) + 5, assemble(word(instr=True)).words[0], pad=pad)
+                for _ in range(rng.randrange(8)):
+                    await t.cycle(pad=pad)
+                await t.wr(0x00, 1 << e, pad=pad)
+            else:
+                await t.cycle(pad=pad)
+
+
 @cocotb.test()
 async def lockstep_host_memory(dut):
     """R3, R36: host writes and reads of IMEM and DMEM with all engines
