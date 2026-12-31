@@ -2,30 +2,31 @@
 
 What if your chip could learn a protocol after it was made?
 
-Chimera is a small chip with four engines that do one thing: run short programs that
-read and drive pins at the right moment. No protocol is built into the silicon. UART,
-SPI, I2C, CAN, JTAG and the rest are programs you can load, change or replace.
+Chimera is a small chip with four engines that run short programs to read and drive pins
+at the right moment. No protocol is built into the silicon, so UART, SPI, I2C, CAN, JTAG
+and the rest are all programs that you can load, change or replace.
 
 ![The finished layout](docs/figures/layout.png)
 
-**[Building a chip that speaks any protocol](docs/writeup.md)** tells the whole story:
-how it works, how we checked it, and what went wrong on the way.
-
-It is an entry for the Jane Street Protocol Emulator ASIC competition, built
-for IHP's 130 nm SG13CMOS5L process on a Tiny Tapeout 8x4 tile at 50 MHz.
+It is an entry for the Jane Street Protocol Emulator ASIC competition, built for IHP's
+130 nm SG13CMOS5L process on a Tiny Tapeout 8x4 tile at 50 MHz. The write-up,
+**[Building a chip that speaks any protocol](docs/writeup.md)**, explains how it works,
+how we checked it, and what went wrong on the way.
 
 ## What it does
 
 - **Four engines at once**, each with its own program, pins, FIFOs and timers.
-  They share one datapath and take fixed turns, so one engine never disturbs
-  another's timing. A fast mode gives two engines twice the rate.
-- **Drift-free deadlines.** A program waits for an absolute clock cycle with a
-  fractional period, so bit timing does not accumulate error.
+  They share one datapath and take turns in a fixed order, so one engine never
+  disturbs another's timing. There is also a fast mode, in which two engines run at
+  twice the rate and the other two are off.
+- **Drift-free deadlines:** a program waits for an absolute time on the chip's clock,
+  with a period that can include a fraction, so timing errors don't add up from bit to
+  bit.
 - **General helpers in place of protocol blocks:** a configurable CRC unit, bit
   stuffing, multi-pin pattern waits, edge timestamps and engine-to-engine FIFOs.
 - **Record and replay** of pin traffic into 4 KB of on-chip memory, with every
   edge within one engine turn.
-- A host microcontroller loads programs and moves data over SPI.
+- **A simple host link:** a microcontroller loads programs and moves data over SPI.
 
 33 firmware programs cover serial, debug, PS/2, automotive, lighting, sensor, media
 and industrial protocols. Three of them (Modbus RTU, DShot, HD44780) were written after
@@ -34,10 +35,10 @@ one, is in [sw/protocols/README.md](sw/protocols/README.md).
 
 ## Try it
 
-The playground in `site/playground/` runs the assembler and the reference model
-in a browser: edit a program, run it and look at the pins. Build it with
-`make site`. To write a program of your own, start with
-[docs/assembler.md](docs/assembler.md).
+The playground in `site/playground/` runs the assembler and the reference model in a
+browser, so you can edit a program, run it and look at the pins without having the chip.
+You can build it with `make site`. If you want to write a program of your own,
+[docs/assembler.md](docs/assembler.md) is the place to start.
 
 ## Find your way around
 
@@ -70,9 +71,9 @@ make coverage  # which lines and branches of the RTL the tests reach
 make mutate    # plants small bugs in copies of the RTL and counts how many are caught
 ```
 
-The reference model is the contract. The RTL must match it on every clock cycle,
-and protocol firmware is judged by sigrok's decoders where one exists, not by
-our own code.
+The reference model defines the correct behavior, and the RTL must match it on every clock
+cycle. Protocol firmware is judged by sigrok's decoders wherever one exists, so that we
+aren't relying on our own code to check itself.
 
 ## License
 
