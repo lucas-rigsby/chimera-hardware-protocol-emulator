@@ -79,9 +79,17 @@ fast mode.
 **A referee we did not write.** If the same person writes a protocol program and
 its test, both can share one misunderstanding. So sigrok, an independent
 open-source logic analyzer, decodes the pins wherever it has a decoder for the
-protocol. There are 30 programs. Their tests give 161 passes and one expected
-failure in both modes: CAN at 1 Mbit/s with a 90 % sample point, which the
+protocol. There are 33 programs. Their tests give 179 passes in normal mode and 180
+in fast mode, with one expected failure in each: CAN at 1 Mbit/s with a 90 % sample point, which the
 specification excludes.
+
+**New protocols on frozen hardware.** A chip that claims to be general should
+handle protocols its designers did not plan for. So we froze the hardware, tagged it
+`rtl-freeze`, and only then wrote three more programs: a Modbus RTU client on RS-485,
+a DShot motor output, and a driver for the HD44780 character display, which has a
+parallel two-way bus. They took 48, 27 and 23 instructions, and no hardware change.
+Modbus sends and checks its CRC-16 in the engine, and the CRC unit also computes
+DShot's checksum.
 
 **Proofs where tests are weak.** The FIFOs, the turn scheduler and the latch
 storage are proved with SymbiYosys. When we restructured the engine to make it

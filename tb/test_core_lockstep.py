@@ -336,7 +336,7 @@ async def lockstep_replay_directed(dut):
             await replay(dut, tr, why)
 
 
-# One reference-model run per claimed protocol (R15-R32), replayed on the RTL.
+# One reference-model run per claimed protocol (R15-R32, R34), replayed on the RTL.
 PROTOCOLS = [
     ("test_corpus", "test_uart_tx_115200", {}, "R15 UART TX"),
     ("test_corpus", "test_uart_rx_115200", {}, "R15 UART RX"),
@@ -349,6 +349,9 @@ PROTOCOLS = [
     ("test_ps2", "test_ps2_device_spec_example", {}, "R30 PS/2 device"),
     ("test_ps2", "test_ps2_host_receive_spec_example", {"freq": 16_700}, "R31 PS/2 host"),
     ("test_can", "test_can_r32_example", {}, "R32 CAN"),
+    ("test_industrial", "test_modbus_read_registers", {"baud_error": 0.0}, "R34 Modbus RTU"),
+    ("test_industrial", "test_dshot", {"rate": 600_000}, "R34 DShot"),
+    ("test_industrial", "test_hd44780_text", {}, "R34 HD44780"),
 ]
 
 

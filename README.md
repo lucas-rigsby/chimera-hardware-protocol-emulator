@@ -21,8 +21,9 @@ for IHP's 130 nm SG13CMOS5L process on a Tiny Tapeout 8x4 tile at 50 MHz.
   edge within one engine turn.
 - A host microcontroller loads programs and moves data over SPI.
 
-30 firmware programs cover serial, debug, PS/2, automotive, lighting, sensor and
-media protocols. The full list, with the independent decoder that judges each
+33 firmware programs cover serial, debug, PS/2, automotive, lighting, sensor, media
+and industrial protocols. Three of them (Modbus RTU, DShot, HD44780) were written after
+the hardware was frozen. The full list, with the independent decoder that judges each
 one, is in [sw/protocols/README.md](sw/protocols/README.md).
 
 ## Try it

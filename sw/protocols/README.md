@@ -65,7 +65,7 @@ for a decoder's channels, options and annotation classes.
 
 ## Status
 
-30 firmware programs, all passing on the reference model (`sw/iss`). The
+33 firmware programs, all passing on the reference model (`sw/iss`). The
 lockstep test (`tb/test_core_lockstep.py`, R33) replays the protocol tests on the RTL. "Words" is the
 assembled size; one IMEM bank holds 64 (R3). "Referee" is the sigrok decoder,
 or the peer model where sigrok has none. Each family's `GAPS_<family>.md`
@@ -100,11 +100,15 @@ collects those findings in one list.
 | | `i2s_tx` | 22 | i2s | 24-bit 48 kHz, 16-bit | — |
 | | `midi_out` | 16 | uart (31 250 baud) | notes, baud | — |
 | | `cec_initiator` | 36 | cec | ACKed frame, poll NACK, timing | — |
+| Industrial (R34, after the freeze) | `modbus_rtu_client` | 48 | modbus | `test_industrial.py`: published read example, ±2 % server clock, write, exception, broadcast, corrupt reply | R34 |
+| | `dshot_tx` | 27 | pwm + ESC model | DShot150, 300, 600; 1200 in fast mode | R34 |
+| | `hd44780_4bit` | 23 | peer model (no sigrok decoder) | reset sequence, text, busy flag, AC limits, bus contention | R34 |
 | Record/replay | `sw/programs/record.asm`, `replay.asm` | | trace comparison | `sw/iss/test_iss.py` (P14 over random traces; `--p14` runs 1000) | R37 |
 
 "—" in the Req column means a bonus protocol: not claimed (the spec's
 out-of-scope list covers protocols it does not name), and written before
-`rtl-freeze`, so it cannot count toward R34.
+`rtl-freeze`, so it cannot count toward R34. The industrial family was written after
+the tag. See [`GAPS_industrial.md`](GAPS_industrial.md).
 
 Every test file also has "teeth" checks: each firmware was broken on purpose
 once and its test failed.
@@ -113,5 +117,5 @@ once and its test failed.
 
 | Family | Protocols | Decoder | Notes |
 |---|---|---|---|
-| Industrial, motor and misc | Modbus RTU, DShot, PWM/servo, quadrature decode, HD44780 | modbus, pwm, (own model) | **Held back until after the `rtl-freeze` tag:** these are the R34 candidates, the evidence that new protocols need no RTL change |
+| Motor and misc | PWM/servo, quadrature decode | pwm, (own model) | the remaining R34 candidates; Modbus RTU, DShot and HD44780 are done |
 | USB low-speed | packets at 1.5 Mbit/s with NRZI, stuffing, CRC-5/16 | usb_signalling, usb_packet | out of scope in the spec today: needs a spec change before it can be claimed |
