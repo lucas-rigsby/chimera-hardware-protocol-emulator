@@ -54,7 +54,10 @@ def test_uart_rx_115200():
 # ---------------------------------------------------------------- SPI (R16)
 def test_spi_controller_mode0():
     """R16: engine as controller (6.25 MHz) exchanges two bytes with a peer target."""
-    b = Bench(dict(source=fw("spi_controller").replace(".define D 1", f".define D {4 // G - 1}"),
+    src = fw("spi_controller")              # 4 clks per half period in either mode
+    if G == 4:
+        src = src.replace(".define D 1", ".define D 0").replace("mode=fast", "mode=normal")
+    b = Bench(dict(source=src,
                    pins=dict(out_base=0, out_count=1, set_base=0, set_count=2,
                              in_base=2, side_base=1),
                    shift=dict(autopull=True, autopush=True, out_right=False, in_right=False,

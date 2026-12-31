@@ -16,6 +16,7 @@ OUT = ROOT / "site" / "playground" / "py"
 FILES = {
     "asm/__init__.py": ROOT / "sw/asm/__init__.py",
     "asm/asm.py": ROOT / "sw/asm/asm.py",
+    "asm/timing.py": ROOT / "sw/asm/timing.py",
     "iss/__init__.py": ROOT / "sw/iss/__init__.py",
     "iss/iss.py": ROOT / "sw/iss/iss.py",
     "runner.py": ROOT / "site/playground/runner.py",

@@ -276,6 +276,7 @@ next bit starts a run of 1.
 .side_set <count> [opt] [pindirs]
 .wrap_target / .wrap / .origin <addr>
 .timing <from>, <to>, <min>, <max>          ; R38
+.assume [period=<clks>] [clkdiv=<n>] [mode=fast|normal]   ; settings the .timing limits are for
 label:
     jmp  [cond,] <label|addr>        [side <v>] [<delay>]
     wait <0|1> gpio|pin|irq <idx> [, timeout]

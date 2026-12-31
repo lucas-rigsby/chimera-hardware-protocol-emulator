@@ -24,7 +24,9 @@ python3 -m pytest -q sw/protocols/            # whole corpus
    - the host word format for TX and RX;
    - the PERIOD or CLKDIV it expects;
    - the requirement ID it serves, if any (R15–R32, R37).
-2. Add `.timing` annotations for the protocol's critical intervals (R38).
+2. Add `.timing` limits for the protocol's critical intervals (R38), and an `.assume` line
+   with the PERIOD, CLKDIV or fast mode they are meant for. The assembler rejects a program
+   that can break one ([docs/assembler.md](../../docs/assembler.md)).
 3. In `test_corpus.py`, or a `test_<name>.py` beside it, build a `Bench(cfg)`.
    `cfg` is the same dict the playground uses: `source`, `pins`, `shift`,
    `period`, `own`, `tx`, `idle`. Then:

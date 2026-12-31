@@ -6,6 +6,7 @@ HD44780 model (sigrok has no decoder for it) that checks every AC limit.
 
 Run: python3 -m pytest -q sw/protocols/test_industrial.py
 """
+import re
 import sys
 from pathlib import Path
 
@@ -228,6 +229,5 @@ def test_hd44780_init():
 ])
 def test_hd44780_teeth(old, new):
     """Ignoring the busy flag, bus contention and a short E pulse are all caught."""
-    dev, con = lcd(lcd_text("ABC"), 160, broken(fw("hd44780_4bit"), old, new).replace(
-        ".timing e1, e1_end, 8, 8\n", ""))
+    dev, con = lcd(lcd_text("ABC"), 160, broken(re.sub(r"\.timing.*\n", "", fw("hd44780_4bit")), old, new))
     assert dev.errors or con.clks

@@ -10,7 +10,8 @@
 ; ISR, then the OSR), so the send loop is one `out pins, 1` right after each
 ; `wait deadline+`: every edge is exactly on the 889 us grid.
 ; Frames start 128 half bits (113.778 ms) apart plus ~80 clks of encoding.
-.timing half, half, 44450, 44451          ; one half bit
+.assume period=44450
+.timing half, half, 44448, 44452  ; one half bit, to one turn
     set pins, 0              ; LED off
 .wrap_target
     pull

@@ -20,6 +20,7 @@
 .define H 9                         ; slots - 1 per 20 clks: 9 with 2-clk slots, 4 with 4-clk
 .define L 10                        ; low tail: 10 with 2-clk slots, 4 with 4-clk
 .side_set 1
+.assume mode=fast
 .timing bit, bit, 64, 66            ; one bit cell, rising edge to rising edge
 .wrap_target
     pull            side 0          ; N, the LED count

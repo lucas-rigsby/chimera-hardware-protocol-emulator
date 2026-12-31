@@ -20,7 +20,8 @@
 ; MISO is sampled from the pad 1 slot before the sampling edge reaches the
 ; pin (the 2-flop sync), i.e. as in the full-rate version after the target's shift edge.
 .side_set 1
-.timing bit, bit, 8, 8
+.assume mode=fast
+.timing bit, bit, 8, 18           ; 8 clks per bit; up to 18 when the next word is pulled
     set pins, 8        side IDLE     ; CS# high before it is enabled (no glitch)
     set pindirs, 11    side IDLE     ; MOSI, SCK, CS# outputs; MISO input
 cs_off:

@@ -206,9 +206,12 @@ function renderRx(words) {
 function renderTiming(t) {
   $("timingBox").hidden = !t?.length;
   $("timing").innerHTML = table((t || []).map((a) => {
-    const range = a.seen_min === a.seen_max ? a.seen_min : `${a.seen_min}–${a.seen_max}`;
-    const seen = !a.count ? "not reached" : `${range} clks`;
-    return [`${a.frm} to ${a.to}`, a.ok ? seen : `<span class="bad">${seen}, limit ${a.min}–${a.max}</span>`];
+    const span = (lo, hi) => lo === hi ? `${lo}` : `${lo}–${hi ?? "∞"}`;
+    const what = a.frm === a.to ? `one pass of ${a.frm}` : `${a.frm} to ${a.to}`;
+    if (a.error) return [escapeHtml(what), `<span class="bad">${escapeHtml(a.error)}</span>`];
+    const can = `${span(a.lo, a.hi)} clks`;
+    const seen = !a.count || span(a.seen_min, a.seen_max) === span(a.lo, a.hi) ? "" : `, ${span(a.seen_min, a.seen_max)} in this run`;
+    return [escapeHtml(what), a.ok ? can + seen : `<span class="bad">${can}, limit ${span(a.min, a.max)}</span>${seen}`];
   }));
 }
 

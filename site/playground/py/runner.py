@@ -40,6 +40,7 @@ for cand in [HERE, HERE / "py"] + [p / "sw" for p in HERE.parents]:
         break
 
 from asm.asm import AsmError, assemble          # noqa: E402
+from asm.timing import Analysis                 # noqa: E402
 from iss.iss import ENG_BASE, Host, System, record_replay, replay_error  # noqa: E402
 
 CLK_HZ = 50_000_000
@@ -110,7 +111,10 @@ def run(cfg: dict) -> dict:
         return run_record_replay(cfg)
     src = cfg["source"]
     try:
-        prog = assemble(src)
+        settings = dict(clkdiv=float(cfg.get("clkdiv", 1.0)), fast=False)   # the page has no fast mode
+        if "period" in cfg:
+            settings["period"] = float(cfg["period"])
+        prog = assemble(src, settings=settings, reject=False)
     except AsmError as exc:
         return {"ok": False, "error": str(exc)}
     s = System()
@@ -150,6 +154,13 @@ def run(cfg: dict) -> dict:
     h.wr(0x00, 1)                                  # enable engine 0
     prev_out = 0
     error = None
+    done, execute = [], s._execute
+
+    def executed(e, old, en, *rest):
+        execute(e, old, en, *rest)
+        if not en.stalled:
+            done.append((s.cycle, old.pc))
+    s._execute = executed
     try:
         for c in range(n):
             if tx and not s.tx[0].full:            # host keeps the TX FIFO topped up
@@ -177,36 +188,28 @@ def run(cfg: dict) -> dict:
             prev_out = out
     except AssertionError as exc:
         error = f"cycle {s.cycle - start}: {exc}"
-    timing = _observed_timing(prog, trace["pc"], trace["phase"])
+    timing = _timing(prog, done)
     return {"ok": error is None, "error": error, "cycles": len(trace["pc"]),
             "clk_hz": CLK_HZ, "words": prog.words, "lines": prog.lines,
             "origin": prog.origin, "labels": prog.labels, "trace": trace,
             "rx": rx_words, "stats": s.stats, "timing": timing}
 
 
-def _observed_timing(prog, pcs, phases):
-    """Dynamic view of `.timing` annotations: issue-to-issue cycle counts seen in
-    this run (the static R38 bound is the assembler's job; this shows what the
-    trace actually did)."""
+def _timing(prog, done) -> list[dict]:
+    """The `.timing` limits (R38): what any path can take, from the assembler, and what
+    this run took. `done` lists (cycle, pc) of every completed instruction."""
     out = []
-    issues = [c for c in range(len(pcs)) if phases[c] == 0 and (c == 0 or pcs[c] != pcs[c - 1]
-                                                               or phases[c - 1] != 0)]
-    for frm, to, lo, hi in prog.timing:
-        a, b = prog.labels.get(frm), prog.labels.get(to)
-        if a is None or b is None:
-            out.append(dict(frm=frm, to=to, min=lo, max=hi, seen=[], error="unknown label"))
-            continue
-        arrivals_a = [c for c in issues if pcs[c] == a]
-        arrivals_b = [c for c in issues if pcs[c] == b]
-        seen = []
-        for ca in arrivals_a:
-            nxt = next((cb for cb in arrivals_b if cb > ca), None)
-            if nxt is not None:
-                seen.append(nxt - ca)
-        out.append(dict(frm=frm, to=to, min=lo, max=hi,
-                        seen_min=min(seen) if seen else None,
-                        seen_max=max(seen) if seen else None, count=len(seen),
-                        ok=bool(seen) and lo <= min(seen) and max(seen) <= hi))
+    for b in prog.bounds:
+        r = dict(frm=b.frm, to=b.to, min=b.min, max=b.max, lo=b.lo, hi=b.hi, ok=b.ok, error=b.error)
+        seen, start = [], None
+        if not b.error:
+            a, z = prog.labels[b.frm], prog.labels[b.to]
+            inside = Analysis(prog, **prog.assume).segment(a, z)
+            for c, pc in done:
+                if pc == z and start is not None:
+                    seen.append(c - start)
+                start = c if pc == a else start if pc in inside and pc != z else None
+        out.append(dict(r, count=len(seen), seen_min=min(seen, default=None), seen_max=max(seen, default=None)))
     return out
 
 

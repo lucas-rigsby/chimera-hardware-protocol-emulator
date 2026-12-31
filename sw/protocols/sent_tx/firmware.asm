@@ -19,7 +19,8 @@
 ; ticks, falling edge to falling edge. Sync = 56 ticks. The pause pulse lasts
 ; 12 ticks when the next frame is already queued; it stretches while the TX
 ; FIFO is empty (the line stays high).
-.timing sync, status, 56, 56
+.assume clkdiv=150
+.timing sync, status, 8400, 8400  ; 56 ticks of 3 us
     set pins, 1
     set pindirs, 1
 .wrap_target

@@ -17,7 +17,8 @@
 ; Every edge is made by the instruction right after a `wait deadline+`, so
 ; every edge is exactly D + 1: intervals are exact multiples of the unit.
 .side_set 1 opt
-.timing agc, agc, 28125, 28125            ; one unit per AGC loop pass
+.assume period=28125
+.timing agc, agc, 28124, 28128    ; one unit per AGC loop pass, to one turn
     nop                 side 0   ; LED off
 .wrap_target
     pull

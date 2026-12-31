@@ -12,7 +12,8 @@
 ; 2-bit stop condition) for a settling time: the next frame's start edge comes
 ; 33 Te + 8 clks (13.75 ms) after the end of the last data bit (IEC 62386-101
 ; ed.2 forward-to-forward settling, priority 1: 13.5 - 14.7 ms).
-.timing half, half, 20833, 20834    ; one half bit
+.assume period=50e6/2400
+.timing half, half, 41664, 41668  ; one bit = 2 half bits = 41666.7 clks, to one turn
     set pins, 1             ; idle high from reset (a low bus reads as active)
 .wrap_target
     pull

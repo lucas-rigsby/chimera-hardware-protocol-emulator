@@ -17,7 +17,8 @@
 ;   MBB         8 clks after the last slot, then the next header's break.
 ;   E1.11 also asks for >= 1204 us break to break: send N >= 24 slots (pad with
 ;   zeros), since a shorter packet is not stretched by the firmware.
-.timing brk_start, mab_start, 8801, 8803   ; break = 176.02 us
+.assume period=200
+.timing brk_start, mab_start, 8800, 8804; break = 176 us, to one turn
 .wrap_target
     set pins, 1             ; mark before break
     pull                    ; header

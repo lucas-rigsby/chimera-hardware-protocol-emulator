@@ -24,6 +24,7 @@
 ; The host must keep the TX FIFO fed during a request (4 bytes per word) and
 ; the RX FIFO drained. The 1.5-character gap inside a reply is not checked.
 .define HALF 217
+.assume period=50e6/115200
 .timing de_on, first, 4, 440
 .wrap_target
     set pins, 1             ; receive: DE low, TXD at mark

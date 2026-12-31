@@ -98,5 +98,5 @@ These were worked around in the tests and left unchanged.
 | `uart_rx_fe` | 17 | 3 instr per bit; 3 clks from a stop bit back to hunting | 3 Mbaud ±3 %, frames back to back |
 | `spi_controller_modes` | 13 | 8 clks per bit (4 instr) | 6.25 MHz |
 | `spi_target` | 31 | 3 instr per half bit; MISO 4 clks after the edge | 4 MHz |
-| `i2c_controller_rw` | 53 | 5u + ~4 clks per bit | 400 kHz (u = 24.25) |
+| `i2c_controller_rw` | 53 | 5u + ~4 clks per bit | 400 kHz (u = 22.5, or 23.5 in fast mode) |
 | `i2c_target` | 63 | edge following | 400 kHz |

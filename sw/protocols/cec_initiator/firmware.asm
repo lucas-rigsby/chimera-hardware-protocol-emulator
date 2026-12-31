@@ -15,6 +15,7 @@
 ; 4.5 ms (30u); data bit period 2.4 ms (16u), low 0.6 ms (4u) for "1" or
 ; 1.5 ms (10u) for "0"; sample at 1.05 ms (7u).
 ; The host owns signal-free time before a frame and retries after a NACK.
+.assume period=7500
 .timing start_lo, start_hi, 187500, 187510    ; start bit low 3.75 ms
     set pins, 0
     set pindirs, 0           ; release

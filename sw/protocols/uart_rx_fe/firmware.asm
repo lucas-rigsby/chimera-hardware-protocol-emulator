@@ -17,7 +17,8 @@
 ; next start edge (3 clks), so back-to-back frames from a fast sender are
 ; fine even at 3 Mbaud. After a framing error it first waits for the line to
 ; return high (a break is one error, not a stream of 0x00 frames).
-.timing start, start, 16, 5209
+.assume period=50e6/115200
+.timing bit, bit, 432, 436        ; one bit = 434.03 clks, to one turn
     pull
     mov y, osr                       ; start edge -> first-sample offset
 .wrap_target

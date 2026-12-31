@@ -21,7 +21,8 @@
 ; Timing: SK high 0.5 us, low 0.5 us; DI changes 0.25 us before SK rises; CS
 ; high 0.5 us before the first SK rise; CS low >= 0.5 us between frames.
 .side_set 1
-.timing bit, bit, 50, 50
+.assume clkdiv=12.5
+.timing bit, bit, 48, 52          ; 1 us, to one turn
     set pindirs, 7     side 0
     set pins, 0        side 0
 .wrap_target

@@ -22,6 +22,7 @@
 ; been idle (CLK and DATA high) for 4 quarters (80 us >= 50 us). A host
 ; request-to-send is served first.
 .side_set 1 opt pindirs
+.assume period=1000
 .timing txbit, txbit, 4000, 4000
 .timing rxbit, rxbit, 4000, 4000
 .wrap_target

@@ -32,6 +32,7 @@
 ; After an ACK other than OK there is no data phase: 1 turnaround cycle, then
 ; the host owns SWDIO again.
 .side_set 1
+.assume mode=fast
 .timing hbit, hbit, 8, 8
 .timing tbit, tbit, 8, 8
 .timing wbit, wbit, 8, 8

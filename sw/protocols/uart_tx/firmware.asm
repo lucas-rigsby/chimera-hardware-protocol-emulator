@@ -1,6 +1,7 @@
 ; UART TX, 8N1, LSB first, on GPIO8 (uo_out[2]).
 ; PERIOD = 434 + 7/256 clks per bit at 50 MHz = 115 200 baud.
-.timing start, stop, 3905, 3908   ; start bit to stop bit = 9 periods
+.assume period=50e6/115200
+.timing start, stop, 3904, 3908   ; start bit to stop bit = 9 periods = 3906.2 clks
     set pins, 1              ; idle high
     set y, 7                 ; arm 8 clks ahead (D = now + 1 + y): the first wait lands on D with 2- or 4-clk slots
 .wrap_target

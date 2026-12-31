@@ -8,6 +8,7 @@
 ;   [31:24] third byte
 ; The bytes of a message go out back to back, every edge on the 1600-clk grid;
 ; a 4-deep TX FIFO holds 4 messages.
+.assume period=1600
 .timing bit, bit, 1600, 1600
     set pins, 1              ; idle high
 .wrap_target

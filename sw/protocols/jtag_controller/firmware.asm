@@ -23,6 +23,7 @@
 ; high 4 clks: 8 clks = 160 ns per bit. If a FIFO runs dry or fills up, TCK
 ; stretches, which JTAG allows (the TAP is static).
 .side_set 1
+.assume mode=fast
 .timing bit, bit, 8, 8
     set pindirs, 7      side 1
 cmd:

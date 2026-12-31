@@ -15,7 +15,8 @@
 ;   init nibble:  [3:0] nibble, [6] 0, [31:7] delay after it in clks. For the
 ;                 reset sequence, while the busy flag cannot be read yet.
 .side_set 1
-.timing e1, e1_end, 8, 8
+.assume clkdiv=4
+.timing e1, e1_end, 32, 32        ; E high 640 ns
     set pindirs, 0x7F   side 0
 .wrap_target
     pull                side 0

@@ -12,7 +12,8 @@
 ; space 1 ("0") or 3 ("1"), stop burst 1; then padded to 195 units = 107.8 ms.
 ; Every carrier edge is the instruction right after a `wait deadline+`.
 .side_set 1 opt
-.timing cy1, cy1, 1315, 1316              ; one carrier cycle
+.assume period=50e6/76000
+.timing cy1, cy1, 1312, 1316      ; one carrier cycle = 1315.8 clks, to one turn
     nop                 side 0   ; LED off
 .wrap_target
     pull

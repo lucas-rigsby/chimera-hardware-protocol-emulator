@@ -12,6 +12,7 @@ that the same check fails.
 
 Run: python3 -m pytest -q sw/protocols/test_lighting.py
 """
+import re
 import sys
 from pathlib import Path
 
@@ -56,10 +57,20 @@ WS_CFG = dict(pins=dict(side_base=PIN), period=WS_PERIOD, own=[PIN],
 WS_COLORS = [(0xFF, 0x00, 0x00), (0x00, 0xFF, 0x00), (0x12, 0x34, 0x56), (0xA5, 0x0F, 0xC3)]
 
 
+def no_limits(src):
+    """Without its `.timing` lines, so that a broken program reaches the bus checks."""
+    return re.sub(r"\n\.timing.*", "", src)
+
+
 def ws_fw():
     """The delays are in slots: 20 clks high per half with 2- or 4-clk slots."""
     src = fw("ws2812_tx")
-    return src if G == 2 else src.replace(".define H 9 ", ".define H 4 ").replace(".define L 10", ".define L 4")
+    if G == 4:
+        for old, new in ((".define H 9 ", ".define H 4 "), (".define L 10", ".define L 4"),
+                         ("mode=fast", "mode=normal"), ("bit, bit, 64, 66", "bit, bit, 64, 68")):
+            assert old in src
+            src = src.replace(old, new)
+    return src
 
 
 def ws_word(r, g, b):
@@ -118,15 +129,16 @@ def test_ws2812_tx():
 def test_ws2812_teeth():
     """A 1 held high for 32 clks (0.64 us) still decodes (sigrok's line is 0.625 us),
     but is under the datasheet's 0.65 us T1H minimum."""
-    bad = ws_fw().replace("jmp tail        side 1 [H]", f"jmp tail        side 1 [{12 // G - 1}]")
-    assert bad != ws_fw()
+    src = no_limits(ws_fw())
+    bad = src.replace("jmp tail        side 1 [H]", f"jmp tail        side 1 [{12 // G - 1}]")
+    assert bad != src
     with pytest.raises(AssertionError, match="T1H"):
         check_ws2812(bad)
 
 
 def test_ws2812_teeth_order():
     """Swapping the bit sense (0 long, 1 short) is caught by sigrok's decode."""
-    src = ws_fw().replace("jmp !x, zero", "jmp x--, zero")
+    src = no_limits(ws_fw()).replace("jmp !x, zero", "jmp x--, zero")
     with pytest.raises(AssertionError):
         check_ws2812(src)
 
@@ -221,8 +233,9 @@ def test_dmx512_tx():
 
 def test_dmx512_teeth():
     """An 88.02 us break satisfies sigrok (> 88 us) but not E1.11's 92 us minimum."""
-    bad = fw("dmx512_tx").replace("set x, 43", "set x, 21")
-    assert bad != fw("dmx512_tx")
+    src = no_limits(fw("dmx512_tx"))
+    bad = src.replace("set x, 43", "set x, 21")
+    assert bad != src
     with pytest.raises(AssertionError, match="break"):
         check_dmx(bad)
 

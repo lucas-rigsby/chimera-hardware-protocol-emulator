@@ -23,6 +23,7 @@
 ;   CPHA 0 first bit: MISO is valid 5 clks after CS# falls, so the controller
 ;   needs a CS# lead (setup) of >= 6 clks (120 ns) for 20 ns of MISO setup.
 .side_set 1 opt pindirs
+.assume mode=fast
 .timing trail, trail, 12, 13         ; one bit at 4 MHz is 12.5 clks; the loop takes 12
     set y, CPHA
     mov x, ~null                     ; reply when the TX FIFO is empty

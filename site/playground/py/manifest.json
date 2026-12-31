@@ -1,6 +1,7 @@
 [
  "asm/__init__.py",
  "asm/asm.py",
+ "asm/timing.py",
  "iss/__init__.py",
  "iss/iss.py",
  "programs/record.asm",

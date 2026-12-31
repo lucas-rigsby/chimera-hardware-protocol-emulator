@@ -15,7 +15,8 @@
 ; (>= 4.0), START hold 2q = 5 us (>= 4.0), STOP setup 2q = 5 us (>= 4.0), data
 ; set 1q = 2.5 us before SCL rises (>= 0.25).
 .side_set 1 opt pindirs
-.timing bit, bit, 500, 500
+.assume period=125
+.timing bit, bit, 476, 500        ; 100 kHz; the first SDA change of a byte is up to 24 clks late
 next:
     pull
     out x, 1                     ; START flag

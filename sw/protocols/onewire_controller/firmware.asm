@@ -20,7 +20,8 @@
 ; Time slot 71: low 6, then released (bit 1) or held to 60 (bit 0), sample at 13,
 ; released 60-71 (recovery). Write-1 low 6 (1-15), write-0 low 60 (60-120),
 ; slot 71 (60-120), sample 13 (< 15).
-.timing bit, bit, 3550, 3550
+.assume clkdiv=50
+.timing bit, bit, 3548, 3552      ; 71 us, to one turn
     set pins, 0                  ; open drain: the driven value is always 0
     wait 1 pin 0                 ; synchronizer resets to 0: wait for the idle-high bus
 .wrap_target

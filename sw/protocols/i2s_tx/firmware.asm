@@ -16,7 +16,8 @@
 ; lead-in BCLK with WS low comes before the first left word.
 ; If the TX FIFO runs dry, the engine stalls with BCLK low until the next word.
 .side_set 2
-.timing left, left, 16, 18                ; one BCLK, 32-bit slots, 48 kHz
+.assume period=50e6/6.144e6
+.timing left, left, 16, 20        ; one BCLK = 16.3 clks, to one turn; 32-bit slots, 48 kHz
     pull                side 0
     mov y, osr          side 0           ; slot width - 2
     out null, 32        side 0           ; empty the OSR: the next OUT autopulls

@@ -20,7 +20,8 @@
 ;   A first word of 0 means "not addressed": the sensor stays silent. The host
 ;   must answer within about 8 ms of the '!' (before the marking period ends).
 ; After the last stop bit it releases the line and waits for the next break.
-.timing start, start, 41667, 41667
+.assume period=50e6/2400
+.timing start, start, 416664, 416668; one character = 10 bits of 41666.7 clks
     set pins, 0                  ; driven value for marking
 .wrap_target
 idle:

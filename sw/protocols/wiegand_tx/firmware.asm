@@ -13,6 +13,7 @@
 ; ([25] even parity over data 23:12, [24:1] data, [0] odd parity over data 11:0).
 ;
 ; Timing: pulse 100 us (2 slots), bit interval 1 ms (20 slots). Lines idle high.
+.assume clkdiv=2500
 .timing bit, bit, 50000, 50000
     set pins, 0
     set pindirs, 0               ; both lines released (idle high)

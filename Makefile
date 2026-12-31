@@ -27,6 +27,7 @@ formal:
 models:
 	.venv/bin/python -m pytest -q sw/iss/test_iss.py site/playground/test_runner.py
 	ISS_FAST=1 .venv/bin/python -m pytest -q sw/iss/test_iss.py
+	.venv/bin/python -m pytest -q sw/asm/test_timing.py
 	sw/run_corpus.sh
 	ISS_FAST=1 sw/run_corpus.sh
 

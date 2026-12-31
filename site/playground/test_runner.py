@@ -37,6 +37,14 @@ def test_spi_loopback():
     assert r["timing"][0]["seen_min"] == r["timing"][0]["seen_max"] == 16
 
 
+def test_broken_limit_is_shown():
+    """R38: the page still runs a program that breaks its limit, and marks it."""
+    cfg = dict(EX["spi_mode0"]["cfg"])
+    cfg["source"] = cfg["source"].replace("half, half, 16, 16", "half, half, 8, 8")
+    r = runner.run(cfg)
+    assert r["ok"] and not r["timing"][0]["ok"] and r["timing"][0]["lo"] == 16, r["timing"]
+
+
 def test_timestamps():
     r = runner.run(EX["timestamps"]["cfg"])
     assert r["ok"], r["error"]

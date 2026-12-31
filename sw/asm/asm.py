@@ -18,6 +18,8 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
+from .timing import Analysis
+
 # ---------------------------------------------------------------- encodings
 OP = {"jmp": 0, "wait": 1, "in": 2, "out": 3, "pushpull": 4, "mov": 5, "irq": 6, "set": 7}
 
@@ -129,6 +131,8 @@ class Program:
     labels: dict[str, int] = field(default_factory=dict)
     timing: list[tuple] = field(default_factory=list)   # R38 annotations (from, to, min, max)
     lines: list[int] = field(default_factory=list)      # source line of each word
+    assume: dict = field(default_factory=dict)          # settings the R38 limits hold for
+    bounds: list = field(default_factory=list)          # R38 result per annotation (asm.timing.Bound)
 
     def execctrl_fields(self) -> dict:
         """Fields the host must program into EXECCTRL (docs/regmap.md)."""
@@ -144,13 +148,43 @@ def _num(tok: str) -> int:
     return int(tok, 0)
 
 
-def assemble(text: str, origin: int = 0, defines: dict | None = None) -> Program:
-    """Two-pass assembler. Labels resolve to absolute addresses (origin + offset)."""
+def _clks(tok: str) -> float:
+    """A number of clks, or a ratio such as 50e6/115200, to the 1/256 clk of the registers."""
+    num, _, den = tok.partition("/")
+    return round(float(num) / float(den or 1) * 256) / 256
+
+
+def _assume(toks: list[str]) -> dict:
+    """`.assume period=50e6/115200, clkdiv=1, mode=fast`: the settings that the
+    `.timing` limits are meant for. The defaults are CLKDIV 1 and normal mode."""
+    out = {}
+    for t in toks:
+        key, eq, v = t.partition("=")
+        if key in ("period", "clkdiv") and eq:
+            out[key] = _clks(v)
+            if not 0 < out[key] < (1 << 16):
+                raise AsmError(f"{key} {v} out of range")
+        elif key == "mode" and v in ("fast", "normal"):
+            out["fast"] = v == "fast"
+        else:
+            raise AsmError(f".assume takes period=, clkdiv= and mode=fast|normal, not {t!r}")
+    return out
+
+
+def assemble(text: str, origin: int = 0, defines: dict | None = None,
+             settings: dict | None = None, reject: bool = True) -> Program:
+    """Two-pass assembler. Labels resolve to absolute addresses (origin + offset).
+
+    Every `.timing` limit is checked over all paths (R38, asm/timing.py), at the settings
+    of `.assume`; `settings` (period, clkdiv, fast) overrides those. A program that can
+    break a limit is rejected, unless `reject` is False: then see `Program.bounds`."""
     defines = dict(defines or {})
     lines = []
     side_count, side_opt, side_pindir = 0, False, False
     wrap_target = wrap = None
     timing: list[tuple] = []
+    timing_lines: list[int] = []
+    assume: dict = {}
     labels: dict[str, int] = {}
     pc = origin
     for lineno, raw in enumerate(text.splitlines(), 1):
@@ -179,7 +213,17 @@ def assemble(text: str, origin: int = 0, defines: dict | None = None) -> Program
                 pc = origin = _num(toks[1])
             elif d == ".timing":
                 f = [t.strip() for t in line[len(".timing"):].split(",")]
-                timing.append((f[0], f[1], _num(f[2]), _num(f[3])))
+                try:
+                    frm, to, lo, hi = f[0], f[1], _num(f[2]), _num(f[3])
+                except (IndexError, ValueError):
+                    raise AsmError(f"line {lineno}: .timing takes <from>, <to>, <min>, <max>") from None
+                timing.append((frm, to, lo, hi))
+                timing_lines.append(lineno)
+            elif d == ".assume":
+                try:
+                    assume.update(_assume([t for t in _TOKEN.split(line)[1:] if t]))
+                except (ValueError, ZeroDivisionError) as exc:
+                    raise AsmError(f"line {lineno}: {exc}") from None
             elif d == ".define":
                 defines[toks[1]] = _num(toks[2])
             else:
@@ -202,11 +246,30 @@ def assemble(text: str, origin: int = 0, defines: dict | None = None) -> Program
         except (AsmError, KeyError, ValueError, IndexError) as exc:
             raise AsmError(f"line {lineno}: {line!r}: {exc}") from None
     end = origin + len(words) - 1
-    return Program(words=words, origin=origin,
+    prog = Program(words=words, origin=origin,
                    wrap_bottom=origin if wrap_target is None else wrap_target,
                    wrap_top=end if wrap is None else wrap,
                    side_count=side_count, side_opt=side_opt, side_pindir=side_pindir,
-                   labels=labels, timing=timing, lines=[ln for ln, _, _ in lines])
+                   labels=labels, timing=timing, lines=[ln for ln, _, _ in lines],
+                   assume={**assume, **(settings or {})})
+    if timing:
+        prog.bounds = _limits(tuple(sorted(prog.assume.items())), prog)
+        for lineno, b in zip(timing_lines, prog.bounds):
+            if reject and not b.ok:
+                raise AsmError(f"line {lineno}: .timing {b}")
+    return prog
+
+
+_checked: dict = {}
+
+
+def _limits(settings: tuple, prog: Program) -> list:
+    """The R38 results, remembered: test benches assemble the same source many times."""
+    key = (tuple(prog.words), prog.origin, prog.wrap_bottom, prog.wrap_top, settings,
+           tuple(prog.timing), tuple(sorted(prog.labels.items())))
+    if key not in _checked:
+        _checked[key] = Analysis(prog, **dict(settings)).limits()
+    return _checked[key]
 
 
 def _assemble_line(line: str, val, side_count: int, side_opt: bool) -> int:

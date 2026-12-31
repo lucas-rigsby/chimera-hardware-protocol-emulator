@@ -7,7 +7,7 @@
 ;
 ; PERIOD = one timing unit u. A bit is 5u plus about 4 clks of SCL read-back:
 ;   100 kHz: PERIOD = 100    (bit ~504 clks, 99.2 kHz; tLOW ~6 us, tHIGH ~4.1 us)
-;   400 kHz: PERIOD = 24.25  (bit ~125 clks, ~400 kHz; tLOW ~1.45 us, tHIGH ~1.06 us)
+;   400 kHz: PERIOD = 22.5   (bit 124-132 clks, about 390 kHz), or 23.5 in fast mode (124-126 clks)
 ;
 ; Host TX word (OUT shifts left, MSB first):
 ;   [31]    (repeated) START before this byte
@@ -25,7 +25,8 @@
 ; (or a slower controller) stretches the bit instead of shortening it.
 ; Between bytes the controller holds SCL low while it waits for the host.
 .side_set 1 opt pindirs
-.timing bit, bit, 120, 130          ; 400 kHz +/-5 % at PERIOD 24.25 (no stretch)
+.assume period=22.5
+.timing bit, bit, 124, 132        ; about 390 kHz (no stretch)
 next:
     pull
     out x, 1                         ; START flag
