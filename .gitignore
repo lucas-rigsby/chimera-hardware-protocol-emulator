@@ -10,9 +10,6 @@ sim_build/
 results.xml
 # Claude Code files (launch config, local settings, session worktrees)
 .claude/
-# Nonessential working notes (kept locally, not published)
-docs/competitive_analysis.md
-docs/sram_integration.md
 .venv
 formal/*/
 tb/sim_build/

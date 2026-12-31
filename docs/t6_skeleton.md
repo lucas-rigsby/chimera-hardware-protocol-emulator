@@ -33,7 +33,7 @@ private repo `lucas-rigsby/tt-t6-sram-skeleton`.
 | `imem{0..3}_lo`, `imem{0..3}_hi` | `RM_IHPSG13_1P_64x16_c2` (236.80 × 64.36 µm) | IMEM banks 0-3; `_lo` holds bits 15:0, `_hi` bits 31:16; a pair shares address and controls |
 | `dmem0`, `dmem1` | `RM_IHPSG13_1P_512x32_c2_bm_bist` (416.64 × 191.34 µm) | DMEM |
 
-Tie-offs as in `docs/sram_integration.md`: `A_DLY = 1`, `A_MEN = A_REN | A_WEN`
+Tie-offs: `A_DLY = 1`, `A_MEN = A_REN | A_WEN`
 (REN and WEN are never both high), and on the 512x32 `A_BM` all ones and every
 `A_BIST_*` input 0. All requests come straight from flip-flops.
 
@@ -308,5 +308,5 @@ Open points for the real design (not T6 blockers):
   silicon-proven (R-2).
 - The macros' power is not part of the IR-drop analysis.
 - The final layout should keep every pin edge facing open space (problem 2):
-  this rules out the original "bank pair beside its engine" idea from
-  `docs/sram_integration.md` unless each pair still faces open space.
+  this rules out the original "bank pair beside its engine" idea
+  unless each pair still faces open space.

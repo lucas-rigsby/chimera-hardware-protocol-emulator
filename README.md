@@ -40,12 +40,15 @@ in a browser: edit a program, run it and look at the pins. Build it with
 | [docs/spec.md](docs/spec.md) | What the chip must do: numbered requirements |
 | [docs/isa.md](docs/isa.md) | The instruction set and its encodings |
 | [docs/regmap.md](docs/regmap.md) | Host registers |
+| [docs/writeup.md](docs/writeup.md) | Start here: the design, how it was verified, and what is not shown |
 | [docs/microarch.md](docs/microarch.md) | How the hardware is built, and its layout results |
+| [docs/layout_history.md](docs/layout_history.md) | The log of every trial layout |
 | `rtl/` | Verilog source |
 | `sw/asm`, `sw/iss` | Assembler and cycle-exact reference model |
 | `sw/protocols` | Protocol firmware, bus models and tests |
 | `tb/`, `formal/` | cocotb testbenches and formal proofs |
-| `asic/protoemu/` | The Tiny Tapeout project |
+| `asic/protoemu/` | The Tiny Tapeout project; `layout/` has the final layout's signoff results |
+| `asic/t6_skeleton/` | The SRAM floorplan test that came first; also holds the SRAM macros |
 
 ## Run the checks
 
