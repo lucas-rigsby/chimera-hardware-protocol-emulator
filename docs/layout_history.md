@@ -76,7 +76,7 @@ Only Metal1 plus raw capacity brings global routing close to converging (3 267 o
 
 Extrapolation to 4 engines (≈ 1.5× the wiring, from 673.6k vs 444.8k µm² synthesized): horizontal demand on Metal1 + Metal3 in `cap-m1-adj0` is 225k of 350k tracks (64 %); × 1.5 ≈ 96 % of raw horizontal capacity. Not routable; 3 engines (≈ 80 %) is marginal.
 
-**Interleave prototype (2026-12-09), in the git history under the tag `rtl-freeze`, `experiments/interleave/`, not adopted.** Four engine contexts on two shared datapaths, each engine on every second clk, with latches for config and FIFO storage. Same flow as the area numbers above:
+**Interleave prototype (2026-12-09), not adopted; its code is not published.** Four engine contexts on two shared datapaths, each engine on every second clk, with latches for config and FIFO storage. Same flow as the area numbers above:
 
 | Design | Area (µm²) | Cells | Flops |
 |---|---|---|---|
