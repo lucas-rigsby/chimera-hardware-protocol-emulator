@@ -3,9 +3,12 @@
 *30 December 2026 · Lucas Rigsby*
 
 > **AI disclosure:** Claude, Anthropic's AI model, wrote much of the Verilog,
-> firmware, tests and documents. I set the goals and made the decisions. 
-When this page says "we", that is who it means.
-> There is a [whole section](#so-who-actually-built-this) on how that worked.
+> firmware, tests and documents. I set the goals and made the decisions.
+> When this page says "we", that is who it means.
+>
+> AI-written code has a particular way of being wrong: it looks right. So the checks
+> lean on things the AI did not write. sigrok's decoders, formal solvers, the foundry's
+> rule deck and layout-versus-circuit comparison all judge the result independently.
 
 What does it take to build a chip that can speak a protocol nobody told it about?
 
@@ -29,7 +32,6 @@ big ones on the right are data memory, and everything in between is logic and wi
 [How do you know it works?](#how-do-you-know-it-works) ·
 [Getting it onto the tile](#getting-it-onto-the-tile) ·
 [Isn't this just PIO?](#isnt-this-just-pio) ·
-[So who actually built this?](#so-who-actually-built-this) ·
 [What comes next?](#what-comes-next)
 
 ## Why not just use a microcontroller?
@@ -299,24 +301,6 @@ machines inspired our engines, and if you can read PIO, you can read our program
 
 PIO is much faster per instruction. Chimera does more with each one, and needs the host
 less while a frame is on the wire.
-
-## So who actually built this?
-
-Claude did much of the work, in Claude Code: most of the Verilog, the firmware, the
-models, the tests and the documents. It also ran the layout tools and traced their
-failures.
-
-I chose what to build and made the decisions that shape the chip. Keeping four engines
-was mine. So was accepting lower speed to keep them, and every change to the
-specification.
-
-The project had rules to keep it that way. The AI could not change the specification or
-drop a feature to make a problem go away. It had to come back with measured options and
-ask.
-
-AI-written code has a particular way of being wrong: it looks right. So the checks lean
-on things the AI did not write. sigrok's decoders, formal solvers, the foundry's rule
-deck and layout-versus-circuit comparison all judge the result independently.
 
 ## What comes next?
 
