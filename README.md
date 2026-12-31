@@ -13,6 +13,10 @@ It is an entry for the Jane Street Protocol Emulator ASIC competition, built for
 **[Building a chip that speaks any protocol](docs/writeup.md)**, explains how it works,
 how we checked it, and what went wrong on the way.
 
+The finished layout is in its own repository,
+**[tt-protoemu](https://github.com/lucas-rigsby/tt-protoemu)**, where Tiny Tapeout's
+GitHub actions check it.
+
 ## What it does
 
 - **Four engines at once**, each with its own program, pins, FIFOs and timers.
@@ -35,9 +39,10 @@ one, is in [sw/protocols/README.md](sw/protocols/README.md).
 
 ## Try it
 
-The playground in `site/playground/` runs the assembler and the reference model in a
-browser, so you can edit a program, run it and look at the pins without having the chip.
-You can build it with `make site`. If you want to write a program of your own,
+The **[playground](https://lucas-rigsby.github.io/chimera-hardware-protocol-emulator/playground/)**
+runs the assembler and the reference model in your browser, so you can edit a program, run
+it and look at the pins without having the chip. Its source is in `site/playground/`, and
+`make site` builds a local copy. If you want to write a program of your own,
 [docs/assembler.md](docs/assembler.md) is the place to start.
 
 ## Find your way around

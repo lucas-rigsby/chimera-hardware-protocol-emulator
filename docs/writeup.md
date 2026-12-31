@@ -280,7 +280,7 @@ less help from the host while a frame is on the wire.
 
 The layout has passed Tiny Tapeout's checks and the hardware is frozen, so what is left is
 to write more protocols. The assembler and the reference model run in a browser
-[playground](../site/playground), which means you can write one without having the chip.
+[playground](https://lucas-rigsby.github.io/chimera-hardware-protocol-emulator/playground/), which means you can write one without having the chip.
 
 If you want to try it, [Writing a program](assembler.md) is the place to start. The
 [microarchitecture](microarch.md) document describes how the chip is built, and the
