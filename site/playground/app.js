@@ -1,9 +1,9 @@
-// Protocol Emulator Playground: runs sw/asm + sw/iss (via runner.py) in Pyodide.
+// Chimera playground: runs sw/asm + sw/iss (via runner.py) in Pyodide.
 "use strict";
 
 const $ = (id) => document.getElementById(id);
 const NS_PER_CLK = 20;
-let py = null, runner = null, examples = [], result = null, lastCfg = null;
+let py = null, runner = null, examples = [], result = null;
 let view = { t0: 0, t1: 1, cursor: 0, marker: null, rows: [], total: 1 };
 
 // ------------------------------------------------------------------ boot
@@ -11,9 +11,12 @@ async function boot() {
   examples = await (await fetch("examples.json")).json();
   const sel = $("example");
   examples.forEach((ex, i) => sel.add(new Option(ex.title, i)));
-  sel.onchange = () => loadExample(examples[sel.value]);
+  sel.onchange = () => { if (sel.value !== "") { loadCfg(examples[sel.value].cfg); run(); } };
   const shared = readHash();
-  if (shared) loadCfg(shared, "Shared program"); else loadExample(examples[0]);
+  if (shared) {
+    sel.add(new Option("Shared program", ""), 0); sel.value = "";
+    loadCfg(shared);
+  } else loadCfg(examples[0].cfg);
   wireEditor();
   wireWave();
   $("run").onclick = run;
@@ -32,58 +35,78 @@ async function boot() {
     }
     py.runPython("import sys; sys.path.insert(0, '/py'); import runner");
     runner = py.pyimport("runner");
-    setStatus("Ready", "ready");
-    $("run").disabled = false; $("share").disabled = false;
+    $("share").disabled = false;
     run();
   } catch (err) {
-    setStatus("Python failed to load", "busy");
-    showError("Could not start Pyodide: " + err);
+    $("run").textContent = "Run";
+    showError("The simulator could not load. Check your connection and reload the page.\n" + err);
   }
 }
 
-function setStatus(text, cls) { const s = $("status"); s.textContent = text; s.className = "pill " + cls; }
 function showError(msg) { const e = $("error"); e.hidden = !msg; e.textContent = msg || ""; }
 
-// ------------------------------------------------------------------ examples / editor
-function loadExample(ex) {
-  $("blurb").textContent = ex.blurb;
-  loadCfg(ex.cfg);
-}
-
-function loadCfg(cfg, blurb) {
-  if (blurb) $("blurb").textContent = blurb;
+// ------------------------------------------------------------------ editor
+function loadCfg(cfg) {
   const rest = { ...cfg };
   if (cfg.scenario === "record_replay") {
-    $("source").value = "; Record and replay (R37): one change per line, \"cycle value\".\n" +
-      "; Values are the GPIO0-" + (cfg.n_pins - 1) + " levels after the change.\n" +
-      "; Changes must be at least 16 clks apart. Firmware: sw/programs/record.asm, replay.asm\n" +
-      cfg.edges.map(([t, v]) => `${t} ${v}`).join("\n") + "\n";
+    $("source").value = "; cycle  level of GPIO0-" + (cfg.n_pins - 1) + " (edges at least 16 clks apart)\n" +
+      cfg.edges.map(([t, v]) => `${String(t).padEnd(7)} ${v}`).join("\n") + "\n";
     delete rest.edges;
   } else {
     $("source").value = cfg.source || "";
     delete rest.source;
   }
   $("cfg").value = JSON.stringify(rest, null, 2);
-  syncGutter();
+  result = null;
+  $("source").scrollTop = $("source").scrollLeft = 0;
+  paint();
 }
 
 function wireEditor() {
   const src = $("source");
-  src.addEventListener("input", syncGutter);
-  src.addEventListener("scroll", () => { $("gutter").scrollTop = src.scrollTop; });
+  src.addEventListener("input", () => { if (result) result.lines = null; paint(); });
+  src.addEventListener("scroll", syncScroll);
   src.addEventListener("keydown", (e) => {
-    if (e.key === "Tab") { e.preventDefault(); document.execCommand("insertText", false, "    "); }
+    if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); document.execCommand("insertText", false, "    "); }
   });
+  const tab = (setup) => {
+    $("program").hidden = setup; $("cfg").hidden = !setup;
+    $("tabProgram").setAttribute("aria-selected", !setup); $("tabSetup").setAttribute("aria-selected", setup);
+    if (!setup) syncScroll();
+  };
+  $("tabProgram").onclick = () => tab(false);
+  $("tabSetup").onclick = () => tab(true);
 }
-function syncGutter() {
-  const n = $("source").value.split("\n").length;
-  $("gutter").textContent = Array.from({ length: n }, (_, i) => i + 1).join("\n");
+
+function syncScroll() {
+  const src = $("source");
+  $("gutter").scrollTop = $("paint").scrollTop = src.scrollTop;
+  $("paint").scrollLeft = src.scrollLeft;
+}
+
+// The textarea's own text is transparent; #paint shows it colored underneath.
+// The gutter holds each instruction's address and machine word after a run.
+function paint(here = -1) {
+  const lines = $("source").value.split("\n");
+  const word = new Map();
+  (result?.lines || []).forEach((ln, w) => word.set(ln, w));
+  $("paint").innerHTML = lines.map((t, i) => {
+    const k = t.indexOf(";"), code = k < 0 ? t : t.slice(0, k), note = k < 0 ? "" : t.slice(k);
+    const c = escapeHtml(code).replace(/^(\s*)([\w]+:)/, "$1<u>$2</u>").replace(/^(\s*)(\.\w+)/, "$1<s>$2</s>");
+    return `<span class="line${i === here ? " here" : ""}">${c}<i>${escapeHtml(note)}</i></span>`;
+  }).join("") + "\n\n";
+  $("gutter").innerHTML = lines.map((_, i) => {
+    const w = word.get(i + 1);
+    const t = w === undefined ? "" : `${String(result.origin + w).padStart(3)}<span class="word">  ${(result.words[w] >>> 0).toString(16).padStart(8, "0")}</span>`;
+    return `<b${i === here ? ' class="here"' : ""}>${t || " "}</b>`;
+  }).join("") + "\n\n";
+  syncScroll();
 }
 
 function currentCfg() {
   let rest;
   try { rest = JSON.parse($("cfg").value || "{}"); }
-  catch (e) { throw new Error("Settings JSON: " + e.message); }
+  catch (e) { throw new Error("Setup: " + e.message); }
   if (rest.scenario === "record_replay") {
     const edges = $("source").value.split("\n")
       .map((l) => l.replace(/;.*/, "").trim()).filter(Boolean)
@@ -99,35 +122,30 @@ async function run() {
   let cfg;
   try { cfg = currentCfg(); } catch (e) { showError(e.message); return; }
   showError("");
-  setStatus("Running…", "busy");
-  $("run").disabled = true;
+  $("run").disabled = true; $("run").textContent = "Running…";
   await new Promise((r) => setTimeout(r, 20));        // let the status paint
-  const t = performance.now();
   try {
     result = JSON.parse(runner.run_json(JSON.stringify(cfg)));
   } catch (err) {
     result = { ok: false, error: String(err) };
   }
-  const ms = performance.now() - t;
-  $("run").disabled = false;
-  setStatus("Ready", "ready");
-  lastCfg = cfg;
+  $("run").disabled = false; $("run").textContent = "Run";
   if (result.error) showError(result.error);
-  if (result.scenario === "record_replay") renderScenario(result, ms);
-  else if (result.trace) renderRun(result, cfg, ms);
+  if (result.scenario === "record_replay") renderScenario(result);
+  else if (result.trace) renderRun(result, cfg);
 }
 
 // ------------------------------------------------------------------ rendering: normal run
-function bitRow(name, arr, gpio, color) {
+function bitRow(name, pin, arr, gpio, color) {
   const tr = [[0, (arr[0] >> gpio) & 1]];
   for (let c = 1; c < arr.length; c++) {
     const b = (arr[c] >> gpio) & 1;
     if (b !== tr[tr.length - 1][1]) tr.push([c, b]);
   }
-  return { name, kind: "bit", tr, color };
+  return { name: name || pin, pin: name && pin, kind: "bit", tr, color };
 }
 
-function renderRun(r, cfg, ms) {
+function renderRun(r, cfg) {
   const tr = r.trace;
   const n = r.cycles;
   const driven = new Set(cfg.own || []);
@@ -140,86 +158,62 @@ function renderRun(r, cfg, ms) {
   const rows = [];
   [...show].sort((a, b) => a - b).forEach((g) => {
     const useIn = stimPins.has(g) && !driven.has(g);
-    rows.push(bitRow(`GPIO${g}${useIn ? " in" : ""}`, useIn ? tr.inp : tr.out, g,
-                     useIn ? "var(--sig2)" : "var(--sig)"));
+    rows.push(bitRow(cfg.names?.[g] || "", `GPIO${g}`, useIn ? tr.inp : tr.out, g,
+                     useIn ? "--in" : "--ink"));
   });
   const pcTr = [[0, tr.pc[0]]];
   for (let c = 1; c < n; c++) if (tr.pc[c] !== pcTr[pcTr.length - 1][1]) pcTr.push([c, tr.pc[c]]);
   rows.push({ name: "pc", kind: "bus", tr: pcTr });
   const phTr = [[0, tr.phase[0]]];
   for (let c = 1; c < n; c++) if (tr.phase[c] !== phTr[phTr.length - 1][1]) phTr.push([c, tr.phase[c]]);
-  rows.push({ name: "issue", kind: "phase", tr: phTr });
+  rows.push({ name: "engine", kind: "phase", tr: phTr });
   setView(rows, n);
-  $("runInfo").textContent = `${n.toLocaleString()} clks (${fmtTime(n)}) simulated in ${ms.toFixed(0)} ms`;
-  renderListing();
   renderRx(r.rx);
   renderTiming(r.timing);
   updateCursor();
 }
 
-function renderScenario(r, ms) {
-  const rows = [];
+function renderScenario(r) {
   const lastT = Math.max(...r.out_edges.map((e) => e[0]), ...r.in_edges.map((e) => e[0]), 1);
-  for (let i = 0; i < r.n_pins; i++) {
-    const mk = (edges, name, color) => {
-      const tr = [[0, 0]];
-      edges.forEach(([t, v]) => { const b = (v >> i) & 1; if (b !== tr[tr.length - 1][1]) tr.push([t, b]); });
-      return { name, kind: "bit", tr, color };
-    };
-    rows.push(mk(r.in_edges, `rec GPIO${i}`, "var(--sig2)"));
-  }
-  for (let i = 0; i < r.n_pins; i++) {
+  const row = (edges, i, name, color) => {
     const tr = [[0, 0]];
-    r.out_edges.forEach(([t, v]) => { const b = (v >> i) & 1; if (b !== tr[tr.length - 1][1]) tr.push([t, b]); });
-    rows.push({ name: `replay GPIO${2 + i}`, kind: "bit", tr, color: "var(--sig)" });
-  }
-  setView(rows, lastT + 200);
-  $("runInfo").textContent = `simulated in ${ms.toFixed(0)} ms`;
-  const verdict = r.same ? `<span class="ok">same edges, max error ${r.max_error} clk</span>`
-                         : `<span class="bad">edge sequence differs</span>`;
-  $("state").innerHTML = `<tr><th>Recorded changes</th><td>${r.in_edges.length}</td></tr>
-    <tr><th>Replayed changes</th><td>${r.out_edges.length}</td></tr>
-    <tr><th>Constant offset</th><td>${r.offset} clks (${fmtTime(r.offset)})</td></tr>
-    <tr><th>Result</th><td>${verdict}</td></tr>`;
-  $("cursorInfo").textContent = "";
-  $("listing").innerHTML = '<div class="muted">record.asm on engine 0, replay.asm on engine 1 ' +
-    "(see sw/programs/). Each change is stored as a 32-bit delta plus 19 pin bits in data memory.</div>";
-  $("rx").innerHTML = '<div class="muted">Data memory holds the recording; nothing goes to the FIFOs.</div>';
-  $("timing").innerHTML = "";
+    edges.forEach(([t, v]) => { const b = (v >> i) & 1; if (b !== tr[tr.length - 1][1]) tr.push([t, b]); });
+    return { name, kind: "bit", tr, color };
+  };
+  const pins = [...Array(r.n_pins).keys()];
+  setView([...pins.map((i) => row(r.in_edges, i, `GPIO${i} rec`, "--in")),
+           ...pins.map((i) => row(r.out_edges, i, `GPIO${2 + i} play`, "--ink"))], lastT + 200);
+  $("stateTitle").textContent = "Replay";
+  $("state").innerHTML = table([
+    ["Edges", `${r.out_edges.length} of ${r.in_edges.length}`],
+    ["Offset", fmtTime(r.offset)],
+    ["Largest error", r.same ? fmtTime(r.max_error) : '<span class="bad">edges differ</span>'],
+  ]);
+  $("rxBox").hidden = $("timingBox").hidden = true;
+  updateCursor();
 }
 
-function renderListing() {
-  const lines = $("source").value.split("\n");
-  const byLine = new Map();
-  result.lines.forEach((ln, i) => byLine.set(ln, i));
-  $("listing").innerHTML = lines.map((text, i) => {
-    const w = byLine.get(i + 1);
-    const addr = w === undefined ? "        " :
-      `${String(result.origin + w).padStart(3, " ")} ${(result.words[w] >>> 0).toString(16).padStart(8, "0")}`;
-    return `<div data-line="${i + 1}"><span class="addr">${addr}</span>  ${escapeHtml(text)}</div>`;
-  }).join("");
-}
+const table = (rows) => rows.map(([k, v]) => `<tr><th scope="row">${k}</th><td>${v}</td></tr>`).join("");
 
 function renderRx(words) {
-  if (!words || !words.length) { $("rx").innerHTML = '<div class="muted">empty</div>'; return; }
-  $("rx").innerHTML = '<table class="kv"><tr><th>#</th><th>hex</th><th>dec</th><th>char</th></tr>' +
-    words.map((w, i) => {
-      const ch = w >= 32 && w < 127 ? escapeHtml(String.fromCharCode(w)) : "";
-      return `<tr><td>${i}</td><td>0x${(w >>> 0).toString(16)}</td><td>${w >>> 0}</td><td>${ch}</td></tr>`;
-    }).join("") + "</table>";
+  $("rxBox").hidden = !words?.length;
+  $("rx").innerHTML = (words || []).map((w) => {
+    const ch = w > 32 && w < 127 ? ` <span>${escapeHtml(String.fromCharCode(w))}</span>` : "";
+    return `<li>${(w >>> 0).toString(16).padStart(2, "0")}${ch}</li>`;
+  }).join("");
 }
 
 function renderTiming(t) {
-  if (!t || !t.length) { $("timing").innerHTML = '<tr><td class="muted">No <code>.timing</code> annotations in this program.</td></tr>'; return; }
-  $("timing").innerHTML = "<tr><th>from → to</th><th>allowed</th><th>seen</th><th></th></tr>" + t.map((a) => {
-    const seen = a.count ? `${a.seen_min}–${a.seen_max} (${a.count}×)` : "never reached";
-    return `<tr><td>${a.frm} → ${a.to}</td><td>${a.min}–${a.max}</td><td>${seen}</td>` +
-      `<td class="${a.ok ? "ok" : "bad"}">${a.ok ? "within" : "outside"}</td></tr>`;
-  }).join("");
+  $("timingBox").hidden = !t?.length;
+  $("timing").innerHTML = table((t || []).map((a) => {
+    const range = a.seen_min === a.seen_max ? a.seen_min : `${a.seen_min}–${a.seen_max}`;
+    const seen = !a.count ? "not reached" : `${range} clks`;
+    return [`${a.frm} to ${a.to}`, a.ok ? seen : `<span class="bad">${seen}, limit ${a.min}–${a.max}</span>`];
+  }));
 }
 
 // ------------------------------------------------------------------ waveform canvas
-const LABEL_W = 110, ROW_H = 26, AXIS_H = 22;
+const LABEL_W = 104, ROW_H = 30, AXIS_H = 20;
 
 function setView(rows, total) {
   view.rows = rows; view.total = Math.max(total, 10);
@@ -240,47 +234,60 @@ function draw() {
   const plotW = W - LABEL_W;
   const x = (t) => LABEL_W + ((t - view.t0) / (view.t1 - view.t0)) * plotW;
   g.font = "11px ui-monospace, Menlo, monospace";
-  // axis
-  g.fillStyle = css("--muted"); g.strokeStyle = css("--grid");
-  const span = view.t1 - view.t0, step = niceStep(span / 8);
+  g.textBaseline = "middle";
+  g.strokeStyle = css("--grid"); g.lineWidth = 1;
+  const step = niceStep((view.t1 - view.t0) / Math.max(3, plotW / 130));
   for (let t = Math.ceil(view.t0 / step) * step; t <= view.t1; t += step) {
-    const px = x(t);
-    g.beginPath(); g.moveTo(px, AXIS_H - 4); g.lineTo(px, H); g.stroke();
-    g.fillText(`${t}`, px + 2, 11); g.fillText(fmtTime(t), px + 2, AXIS_H - 3);
+    const px = Math.round(x(t)) + 0.5;
+    g.beginPath(); g.moveTo(px, 0); g.lineTo(px, H); g.stroke();
+    g.fillStyle = css("--dim"); g.fillText(fmtTime(t), px + 4, AXIS_H / 2);
   }
+  const PH = ["", "waiting", "delay"];
   view.rows.forEach((row, i) => {
-    const top = AXIS_H + i * ROW_H, hi = top + 5, lo = top + ROW_H - 6;
-    g.fillStyle = css("--ink"); g.fillText(row.name, 6, top + ROW_H / 2 + 4);
-    const tr = row.tr;
-    const segEnd = (k) => (k + 1 < tr.length ? tr[k + 1][0] : view.total);
-    for (let k = 0; k < tr.length; k++) {
-      const a = tr[k][0], b = segEnd(k);
-      if (b < view.t0 || a > view.t1) continue;
-      const xa = Math.max(x(a), LABEL_W), xb = Math.min(x(b), W);
-      if (row.kind === "bit") {
-        g.strokeStyle = css(row.color); g.lineWidth = 1.5;
-        const y = tr[k][1] ? hi : lo;
-        g.beginPath(); g.moveTo(xa, y); g.lineTo(xb, y);
-        if (k + 1 < tr.length && b <= view.t1) g.lineTo(xb, tr[k + 1][1] ? hi : lo);
-        g.stroke();
-      } else if (row.kind === "phase") {
-        g.fillStyle = css(["--run", "--stall", "--delay"][tr[k][1]]);
-        const h = tr[k][1] === 0 ? 3 : 10;
-        g.fillRect(xa, top + ROW_H / 2 - h / 2, Math.max(xb - xa, 1), h);
+    const top = AXIS_H + i * ROW_H, hi = top + 6, lo = top + ROW_H - 7, mid = (hi + lo) / 2;
+    const tr = row.tr, ink = css(row.color || "--ink");
+    g.fillStyle = ink; g.fillText(row.name, 16, mid);
+    if (row.pin) { g.fillStyle = css("--dim"); g.fillText(row.pin, 56, mid); g.fillStyle = ink; }
+    g.save(); g.beginPath(); g.rect(LABEL_W, 0, plotW, H); g.clip();
+    if (row.kind === "bit") {                            // one continuous trace, highs lightly filled
+      g.beginPath();
+      let on = false;
+      tr.forEach(([a, v], k) => {
+        const b = k + 1 < tr.length ? tr[k + 1][0] : view.total;
+        if (b < view.t0 || a > view.t1) return;
+        const xa = Math.max(x(a), LABEL_W - 2), xb = Math.min(x(b), W + 2), y = v ? hi : lo;
+        if (v) { g.globalAlpha = 0.08; g.fillRect(xa, hi, xb - xa, lo - hi); g.globalAlpha = 1; }
+        if (on) g.lineTo(xa, y); else g.moveTo(xa, y);
+        g.lineTo(xb, y); on = true;
+      });
+      g.strokeStyle = ink; g.lineWidth = 1.5; g.stroke();
+    } else tr.forEach(([a, v], k) => {
+      const b = k + 1 < tr.length ? tr[k + 1][0] : view.total;
+      if (b < view.t0 || a > view.t1) return;
+      const xa = Math.max(x(a), LABEL_W), xb = Math.min(x(b), W), w = xb - xa;
+      const label = row.kind === "phase" ? PH[v] : String(v);
+      if (row.kind === "phase") {
+        if (v) { g.fillStyle = css(v === 1 ? "--stall" : "--delay"); g.fillRect(xa, hi, Math.max(w, 0.5), lo - hi); }
+        else { g.fillStyle = ink; g.fillRect(xa, mid - 1, Math.max(w, 0.5), 2); }
       } else {
-        g.strokeStyle = css("--muted"); g.lineWidth = 1;
-        g.strokeRect(xa, hi, Math.max(xb - xa, 1), lo - hi);
-        const label = String(tr[k][1]);
-        if (xb - xa > g.measureText(label).width + 6) { g.fillStyle = css("--ink"); g.fillText(label, xa + 3, lo - 4); }
+        g.fillStyle = css("--rule"); g.fillRect(xa, hi, 1, lo - hi);
       }
-    }
+      if (label && w > g.measureText(label).width + 8) { g.fillStyle = ink; g.fillText(label, xa + 5, mid + 0.5); }
+    });
+    g.restore();
   });
-  const line = (t, color) => {
+  const line = (t, dash) => {
     if (t === null || t < view.t0 || t > view.t1) return;
-    g.strokeStyle = css(color); g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(x(t), AXIS_H); g.lineTo(x(t), H); g.stroke();
+    g.strokeStyle = css("--mark"); g.lineWidth = 1.5; g.setLineDash(dash);
+    g.beginPath(); g.moveTo(x(t), AXIS_H); g.lineTo(x(t), H); g.stroke(); g.setLineDash([]);
   };
-  line(view.marker, "--marker"); line(view.cursor, "--cursor");
+  line(view.marker, [4, 3]); line(view.cursor, []);
+}
+
+function zoom(f, t = view.cursor >= view.t0 && view.cursor <= view.t1 ? view.cursor : (view.t0 + view.t1) / 2) {
+  let a = t - (t - view.t0) * f, b = t + (view.t1 - t) * f;
+  if (b - a < 8) return;
+  view.t0 = Math.max(0, a); view.t1 = Math.min(view.total, b); draw();
 }
 
 function niceStep(raw) {
@@ -309,11 +316,7 @@ function wireWave() {
   let drag = null;
   cv.addEventListener("wheel", (e) => {
     e.preventDefault();
-    const t = tAt(e), f = e.deltaY > 0 ? 1.25 : 0.8;
-    let a = t - (t - view.t0) * f, b = t + (view.t1 - t) * f;
-    if (b - a < 8) return;
-    a = Math.max(0, a); b = Math.min(view.total, b);
-    view.t0 = a; view.t1 = b; draw();
+    zoom(e.deltaY > 0 ? 1.15 : 1 / 1.15, tAt(e));
   }, { passive: false });
   cv.addEventListener("pointerdown", (e) => { drag = { x: e.clientX, t0: view.t0, t1: view.t1, moved: false }; cv.setPointerCapture(e.pointerId); });
   cv.addEventListener("pointermove", (e) => {
@@ -335,38 +338,44 @@ function wireWave() {
     }
     drag = null;
   });
+  cv.addEventListener("keydown", (e) => {
+    const d = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!d) return;
+    e.preventDefault();
+    view.cursor = Math.max(0, Math.min(view.total - 1, view.cursor + d));
+    updateCursor();
+  });
+  $("zoomIn").onclick = () => zoom(0.5);
+  $("zoomOut").onclick = () => zoom(2);
+  $("fit").onclick = () => { view.t0 = 0; view.t1 = view.total; draw(); };
   window.addEventListener("resize", draw);
+  matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
 }
 
 function updateCursor() {
   draw();
-  const c = view.cursor;
-  if (view.marker !== null) {
-    const d = Math.abs(view.marker - c);
-    $("measure").textContent = `Δ ${d} clks = ${fmtTime(d)}`;
-  } else $("measure").textContent = `cursor ${c} (${fmtTime(c)})`;
-  if (!result || !result.trace) return;
+  const c = view.cursor, d = Math.abs(view.marker - c);
+  $("measure").textContent = view.marker === null ? `${fmtTime(c)}   clk ${c}` : `Δ ${fmtTime(d)}   ${d} clks`;
+  if (!result?.trace) return;
   const tr = result.trace, i = Math.min(c, result.cycles - 1);
-  const hex = (v) => "0x" + (v >>> 0).toString(16).padStart(8, "0");
-  const pc = tr.pc[i];
-  $("cursorInfo").textContent = `cycle ${i}, ${fmtTime(i)}`;
-  const phase = ["issuing", "stalled", "in delay"][tr.phase[i]];
-  $("state").innerHTML = [
-    ["pc", `${pc}`], ["phase", phase],
-    ["X", hex(tr.x[i])], ["Y", hex(tr.y[i])],
-    ["ISR", `${hex(tr.isr[i])}  (${tr.isr_count[i]} bits in)`],
-    ["OSR", `${hex(tr.osr[i])}  (${tr.osr_count[i]} bits out)`],
-    ["D − CYCLE", signed(tr.dl[i])],
-    ["TX / RX FIFO", `${tr.txl[i]} / ${tr.rxl[i]} words`],
-  ].map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join("");
-  const w = pc - result.origin;
-  const line = result.lines[w];
-  document.querySelectorAll("#listing .cur").forEach((el) => el.classList.remove("cur"));
-  const el = document.querySelector(`#listing [data-line="${line}"]`);
-  if (el) { el.classList.add("cur"); el.scrollIntoView({ block: "nearest" }); }
+  const hex = (v) => (v >>> 0).toString(16).padStart(8, "0");
+  const left = tr.dl[i] | 0, pc = tr.pc[i];
+  $("stateTitle").textContent = "Registers";
+  $("state").innerHTML = table([
+    ["PC", pc], ["X", hex(tr.x[i])], ["Y", hex(tr.y[i])],
+    ["ISR", `${hex(tr.isr[i])} / ${tr.isr_count[i]}`],
+    ["OSR", `${hex(tr.osr[i])} / ${tr.osr_count[i]}`],
+    ["Deadline", left > 0 ? `in ${left} clks` : "passed"],
+    ["TX, RX level", `${tr.txl[i]}, ${tr.rxl[i]}`],
+  ]);
+  if (!result.lines) return;                             // the source was edited since the run
+  const here = result.lines[pc - result.origin] - 1, src = $("source");
+  paint(here);
+  if (here >= 0 && document.activeElement !== src) {
+    const y = here * 20;
+    if (y < src.scrollTop || y > src.scrollTop + src.clientHeight - 40) src.scrollTop = y - src.clientHeight / 2;
+  }
 }
-
-function signed(v) { const s = v > 0x7fffffff ? v - 0x100000000 : v; return s <= 0 ? `${s} (reached)` : `${s} clks to go`; }
 
 // ------------------------------------------------------------------ share
 function share() {
@@ -378,7 +387,8 @@ function share() {
   const url = location.href.split("#")[0] + "#p=" + b64;
   history.replaceState(null, "", url);
   navigator.clipboard?.writeText(url);
-  $("runInfo").textContent = "Link copied: the program and settings are in the URL.";
+  $("share").textContent = "Copied";
+  setTimeout(() => { $("share").textContent = "Copy link"; }, 1500);
 }
 
 function readHash() {

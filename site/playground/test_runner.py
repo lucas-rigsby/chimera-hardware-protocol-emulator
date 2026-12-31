@@ -1,4 +1,4 @@
-"""Every playground example runs and does what its blurb says (CPython check of
+"""Every playground example runs and does what its title says (CPython check of
 the same code the browser runs). Run: python3 -m pytest site/playground/test_runner.py"""
 import json
 from pathlib import Path
@@ -47,6 +47,32 @@ def test_uart_rx():
     r = runner.run(EX["uart_rx"]["cfg"])
     assert r["ok"], r["error"]
     assert r["rx"][:2] == [0x48, 0x69], [hex(w) for w in r["rx"]]
+
+
+def firmware(name):
+    return runner.assemble((Path(__file__).parents[2] / "sw/protocols" / name / "firmware.asm").read_text()).words
+
+
+def test_dshot():
+    cfg = EX["dshot"]["cfg"]
+    assert runner.assemble(cfg["source"]).words == firmware("dshot_tx")
+    r = runner.run(cfg)
+    assert r["ok"], r["error"]
+    e = edges(r["trace"]["out"], 8)
+    highs = [b[0] - a[0] for a, b in zip(e, e[1:]) if a[1]]
+    bits = "".join(str(int(h > 47)) for h in highs)
+    assert int(bits[:16], 2) == 0x82C6 and len(bits) == 32, bits
+
+
+def test_hd44780():
+    cfg = EX["hd44780"]["cfg"]
+    assert runner.assemble(cfg["source"]).words == firmware("hd44780_4bit")
+    r = runner.run(cfg)
+    assert r["ok"], r["error"]
+    out = r["trace"]["out"]
+    falls = [out[c - 1] for c, lv in edges(out, 6) if not lv]
+    nibbles = [v & 0xF for v in falls if not v >> 5 & 1]          # writes: RW low
+    assert nibbles == [4, 8, 6, 9], nibbles
 
 
 def test_record_replay():

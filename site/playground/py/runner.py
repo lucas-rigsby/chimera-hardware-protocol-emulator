@@ -15,7 +15,9 @@ Config (all fields optional except `source`):
   "shift": {"autopush":false, "autopull":false, "in_right":true, "out_right":true,
             "push_thresh":32, "pull_thresh":32, "join_rx":false, "join_tx":false},
   "patmask": 0, "patval": 0,
+  "crccfg": 0, "crcpoly": 0,     # R13
   "own": [8],                    # GPIOs engine 0 drives
+  "names": {"8": "TX"},          # signal names shown beside the waveform
   "tx": [85, 65],                # words pushed to the TX FIFO before start
   "cycles": 20000,
   "stimulus": [ {"gpio":3, "kind":"clock", "period":40, "phase":0},
@@ -132,6 +134,8 @@ def run(cfg: dict) -> dict:
             h.wr(ENG_BASE(0) + 12, pi << 8 | pf)
         h.wr(ENG_BASE(0) + 10, int(cfg.get("patmask", 0)))
         h.wr(ENG_BASE(0) + 11, int(cfg.get("patval", 0)))
+        h.wr(ENG_BASE(0) + 6, int(cfg.get("crccfg", 0)))
+        h.wr(ENG_BASE(0) + 7, int(cfg.get("crcpoly", 0)))
         if cfg.get("own"):
             h.own({g: 0 for g in cfg["own"]})
         tx = list(cfg.get("tx", []))

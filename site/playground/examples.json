@@ -1,180 +1,267 @@
 [
-  {
-    "id": "uart_tx",
-    "title": "UART TX, 115 200 baud, drift-free (R12, R15)",
-    "blurb": "Each bit edge lands on a deadline that advances by PERIOD = 434 + 7/256 clks, and the engine acts on its next turn, one every 4 clks. So bit widths are 432 or 436 clks, 434 on average, and never drift. Measure a bit with two clicks.",
-    "cfg": {
-      "source": "; UART TX, 8N1, LSB first, on GPIO8 (uo_out[2]).\n; PERIOD = 434 + 7/256 clks per bit at 50 MHz = 115 200 baud.\n.timing start, stop, 3904, 3908   ; start bit to stop bit = 9 periods, to one turn\n    set pins, 1              ; idle high\n    set y, 7                 ; arm 8 clks ahead (D = now + 1 + y)\n.wrap_target\n    pull                     ; next byte from the host\n    mov deadline, y          ; D = now + 8\n    set x, 7\n    wait 1 deadline+         ; releases on the first turn at or after D; D += PERIOD\nstart:\n    set pins, 0              ; start bit\nbit:\n    wait 1 deadline+         ; end of the previous bit\n    out pins, 1              ; data bit\n    jmp x--, bit\n    wait 1 deadline+\nstop:\n    set pins, 1              ; stop bit\n    wait 1 deadline+         ; hold the stop bit for one period\n.wrap\n",
-      "period": 434.02734375,
-      "pins": {
-        "out_base": 8,
-        "out_count": 1,
-        "set_base": 8,
-        "set_count": 1
-      },
-      "shift": {
-        "out_right": true
-      },
-      "own": [
-        8
-      ],
-      "tx": [
-        85,
-        65
-      ],
-      "cycles": 10000,
-      "show": [
-        8
-      ]
-    }
-  },
-  {
-    "id": "spi_mode0",
-    "title": "SPI controller, mode 0, 3.125 MHz (R16)",
-    "blurb": "Side-set drives SCK while OUT shifts MOSI and IN samples MISO. MOSI is looped back to MISO, so the RX FIFO receives what was sent.",
-    "cfg": {
-      "source": "; SPI mode 0, MSB first. GPIO0 = MOSI, GPIO1 = SCK (side-set), GPIO2 = MISO.\n; Each SCK half-period is 2 turns = 8 clks: 3.125 MHz at 50 MHz.\n.side_set 1\n.timing half, half, 16, 16\n    set pindirs, 3   side 0\n.wrap_target\nhalf:\n    out pins, 1      side 0 [1]   ; MOSI changes while SCK is low\n    in pins, 1       side 1 [1]   ; sample MISO on the rising edge\n.wrap\n",
-      "pins": {
-        "out_base": 0,
-        "out_count": 1,
-        "set_base": 0,
-        "set_count": 2,
-        "in_base": 2,
-        "side_base": 1
-      },
-      "shift": {
-        "autopull": true,
-        "autopush": true,
-        "out_right": false,
-        "in_right": false,
-        "pull_thresh": 8,
-        "push_thresh": 8
-      },
-      "own": [
-        0,
-        1
-      ],
-      "tx": [
-        2768240640,
-        1006632960
-      ],
-      "cycles": 400,
-      "stimulus": [
-        {
-          "gpio": 2,
-          "kind": "loop",
-          "from": 0
-        }
-      ],
-      "show": [
-        0,
-        1,
-        2
-      ]
-    }
-  },
-  {
-    "id": "timestamps",
-    "title": "Edge timestamps with wait change (R35)",
-    "blurb": "Every change on GPIO3 releases the wait, and `in delta` pushes the clks since the previous change. The engine looks once per turn (4 clks), so a delta is a multiple of 4. Pin GPIO3 is an 80-clk clock, so the RX FIFO fills with 40s.",
-    "cfg": {
-      "source": "; Time every edge on GPIO3 (PATMASK = bit 3).\n.wrap_target\n    wait 1 change            ; first slot where GPIO3 differs from SNAP\n    in delta, 32             ; clks since the previous edge\n    push\n.wrap\n",
-      "patmask": 8,
-      "shift": {
-        "join_rx": true
-      },
-      "cycles": 800,
-      "stimulus": [
-        {
-          "gpio": 3,
-          "kind": "clock",
-          "period": 80
-        }
-      ],
-      "show": [
-        3
-      ]
-    }
-  },
-  {
-    "id": "uart_rx",
-    "title": "UART RX at 115 200 baud (R15)",
-    "blurb": "Finds the start edge, then samples every bit at its center on drift-free deadlines (R12). Received bytes appear in the RX FIFO panel: 0x48 'H' and 0x69 'i'.",
-    "cfg": {
-      "source": "; UART RX, 8N1, LSB first, from GPIO14 (ui_in[3]).\n; Samples each bit at its center using deadlines (R12): no drift across the frame.\n    pull                     ; host sends half a bit period (217 clks)\n    mov y, osr\n.wrap_target\n    wait 0 gpio 14           ; falling edge of the start bit\n    mov deadline, null       ; D = now + 1 (v4)\n    mov deadline+, y         ; D = center of the start bit\n    set x, 7\n    wait 1 deadline+         ; at the start-bit center; D += PERIOD\nbit:\n    wait 1 deadline+         ; center of the next data bit\n    in pins, 1\n    jmp x--, bit\n    in null, 24              ; right-align the byte\n    push\n    wait 1 gpio 14           ; stop bit (line high)\n.wrap\n",
-      "period": 434.02734375,
-      "pins": {
-        "in_base": 14
-      },
-      "shift": {
-        "in_right": true
-      },
-      "cycles": 12000,
-      "stimulus": [
-        {
-          "gpio": 14,
-          "kind": "uart",
-          "baud": 115200,
-          "bytes": [
-            72,
-            105
-          ],
-          "start": 300
-        }
-      ],
-      "show": [
-        14
-      ],
-      "tx": [
-        217
-      ]
-    }
-  },
-  {
-    "id": "record_replay",
-    "title": "Record and replay (R37)",
-    "blurb": "Engine 0 records every change on GPIO0-1 into data memory; engine 1 replays it onto GPIO2-3. Edit the edge list and run: every replayed edge lands within one turn (4 clks) of its recorded time plus one constant offset. Keep edges at least 16 clks apart.",
-    "cfg": {
-      "scenario": "record_replay",
-      "n_pins": 2,
-      "edges": [
-        [
-          10,
-          1
-        ],
-        [
-          26,
-          3
-        ],
-        [
-          42,
-          2
-        ],
-        [
-          90,
-          0
-        ],
-        [
-          170,
-          1
-        ],
-        [
-          186,
-          3
-        ],
-        [
-          340,
-          0
-        ],
-        [
-          640,
-          2
-        ],
-        [
-          656,
-          0
-        ]
-      ]
-    }
+ {
+  "id": "uart_tx",
+  "title": "UART transmit",
+  "cfg": {
+   "source": "; UART TX, 8N1, LSB first, on GPIO8 (uo_out[2]).\n; PERIOD = 434 + 7/256 clks per bit at 50 MHz = 115 200 baud.\n.timing start, stop, 3904, 3908   ; start bit to stop bit = 9 periods, to one turn\n    set pins, 1              ; idle high\n    set y, 7                 ; arm 8 clks ahead (D = now + 1 + y)\n.wrap_target\n    pull                     ; next byte from the host\n    mov deadline, y          ; D = now + 8\n    set x, 7\n    wait 1 deadline+         ; releases on the first turn at or after D; D += PERIOD\nstart:\n    set pins, 0              ; start bit\nbit:\n    wait 1 deadline+         ; end of the previous bit\n    out pins, 1              ; data bit\n    jmp x--, bit\n    wait 1 deadline+\nstop:\n    set pins, 1              ; stop bit\n    wait 1 deadline+         ; hold the stop bit for one period\n.wrap\n",
+   "period": 434.02734375,
+   "pins": {
+    "out_base": 8,
+    "out_count": 1,
+    "set_base": 8,
+    "set_count": 1
+   },
+   "shift": {
+    "out_right": true
+   },
+   "own": [
+    8
+   ],
+   "tx": [
+    85,
+    65
+   ],
+   "cycles": 10000,
+   "show": [
+    8
+   ],
+   "names": {
+    "8": "TX"
+   }
   }
+ },
+ {
+  "id": "spi_mode0",
+  "title": "SPI controller",
+  "cfg": {
+   "source": "; SPI mode 0, MSB first. GPIO0 = MOSI, GPIO1 = SCK (side-set), GPIO2 = MISO.\n; Each SCK half-period is 2 turns = 8 clks: 3.125 MHz at 50 MHz.\n.side_set 1\n.timing half, half, 16, 16\n    set pindirs, 3   side 0\n.wrap_target\nhalf:\n    out pins, 1      side 0 [1]   ; MOSI changes while SCK is low\n    in pins, 1       side 1 [1]   ; sample MISO on the rising edge\n.wrap\n",
+   "pins": {
+    "out_base": 0,
+    "out_count": 1,
+    "set_base": 0,
+    "set_count": 2,
+    "in_base": 2,
+    "side_base": 1
+   },
+   "shift": {
+    "autopull": true,
+    "autopush": true,
+    "out_right": false,
+    "in_right": false,
+    "pull_thresh": 8,
+    "push_thresh": 8
+   },
+   "own": [
+    0,
+    1
+   ],
+   "tx": [
+    2768240640,
+    1006632960
+   ],
+   "cycles": 400,
+   "stimulus": [
+    {
+     "gpio": 2,
+     "kind": "loop",
+     "from": 0
+    }
+   ],
+   "show": [
+    0,
+    1,
+    2
+   ],
+   "names": {
+    "0": "MOSI",
+    "1": "SCK",
+    "2": "MISO"
+   }
+  }
+ },
+ {
+  "id": "timestamps",
+  "title": "Edge timestamps",
+  "cfg": {
+   "source": "; Time every edge on GPIO3 (PATMASK = bit 3).\n.wrap_target\n    wait 1 change            ; first slot where GPIO3 differs from SNAP\n    in delta, 32             ; clks since the previous edge\n    push\n.wrap\n",
+   "patmask": 8,
+   "shift": {
+    "join_rx": true
+   },
+   "cycles": 800,
+   "stimulus": [
+    {
+     "gpio": 3,
+     "kind": "clock",
+     "period": 80
+    }
+   ],
+   "show": [
+    3
+   ]
+  }
+ },
+ {
+  "id": "uart_rx",
+  "title": "UART receive",
+  "cfg": {
+   "source": "; UART RX, 8N1, LSB first, from GPIO14 (ui_in[3]).\n; Samples each bit at its center using deadlines: no drift across the frame.\n    pull                     ; host sends half a bit period (217 clks)\n    mov y, osr\n.wrap_target\n    wait 0 gpio 14           ; falling edge of the start bit\n    mov deadline, null       ; D = now + 1\n    mov deadline+, y         ; D = center of the start bit\n    set x, 7\n    wait 1 deadline+         ; at the start-bit center; D += PERIOD\nbit:\n    wait 1 deadline+         ; center of the next data bit\n    in pins, 1\n    jmp x--, bit\n    in null, 24              ; right-align the byte\n    push\n    wait 1 gpio 14           ; stop bit (line high)\n.wrap\n",
+   "period": 434.02734375,
+   "pins": {
+    "in_base": 14
+   },
+   "shift": {
+    "in_right": true
+   },
+   "cycles": 12000,
+   "stimulus": [
+    {
+     "gpio": 14,
+     "kind": "uart",
+     "baud": 115200,
+     "bytes": [
+      72,
+      105
+     ],
+     "start": 300
+    }
+   ],
+   "show": [
+    14
+   ],
+   "tx": [
+    217
+   ],
+   "names": {
+    "14": "RX"
+   }
+  }
+ },
+ {
+  "id": "dshot",
+  "title": "DShot600 motor",
+  "cfg": {
+   "source": "; One DShot600 frame per word: throttle << 1 | telemetry.\n; The CRC unit computes the 4-bit checksum.\n.wrap_target\n    set pins, 0\n    pull\n    mov y, osr\n    mov crc, null\n    out null, 8\n    out null, 4             ; crc = checksum of the 12 bits\n    mov x, crc\n    in x, 4\n    in y, 12                ; ISR[31:16] = value, checksum\n    mov osr, ::isr          ; frame MSB now leaves first\n    set x, 15\n    mov deadline, null\nbit:\n    wait 1 deadline+        ; 0/8\n    set pins, 1\n    wait 1 deadline+        ; 1/8\n    wait 1 deadline+        ; 2/8\n    wait 1 deadline+        ; 3/8: a 0 falls here\n    out pins, 1\n    wait 1 deadline+        ; 4/8\n    wait 1 deadline+        ; 5/8\n    wait 1 deadline+        ; 6/8: a 1 falls here\n    set pins, 0\n    wait 1 deadline+        ; 7/8\n    jmp x--, bit\n    set x, 63\ngap:\n    wait 1 deadline+\n    jmp x--, gap\n.wrap\n",
+   "period": 10.416666666666666,
+   "crccfg": 131,
+   "crcpoly": 8,
+   "pins": {
+    "out_base": 8,
+    "out_count": 1,
+    "set_base": 8,
+    "set_count": 1
+   },
+   "own": [
+    8
+   ],
+   "show": [
+    8
+   ],
+   "tx": [
+    2092,
+    97
+   ],
+   "cycles": 4600,
+   "names": {
+    "8": "DSHOT"
+   }
+  }
+ },
+ {
+  "id": "hd44780",
+  "title": "HD44780 display",
+  "cfg": {
+   "source": "; HD44780 display, 4-bit bus: D4-D7 on GPIO0-3, RS 4, RW 5, E 6.\n; Polls the busy flag after each byte. Sends \"Hi\".\n.side_set 1\n    set pindirs, 0x7F   side 0\n.wrap_target\n    pull                side 0\n    out pins, 6         side 0        ; RW, RS, high nibble\n    nop                 side 1 [7]\n    out x, 1            side 0\n    jmp x--, second     side 0\n    out deadline, 25    side 0\n    wait 1 deadline     side 0\n    jmp next            side 0\nsecond:\n    out pins, 6         side 0 [2]    ; low nibble\n    nop                 side 1 [7]\n    set x, 0x20         side 0        ; hold the data after E falls\n    set pindirs, 0x70   side 0        ; release D4-D7, then turn the LCD around\n    mov pins, x         side 0 [2]    ; RS = 0, RW = 1\npoll:\n    mov isr, null       side 0\n    nop                 side 1 [7]    ; high nibble: the busy flag is on D7\n    in pins, 1          side 1\n    mov x, isr          side 0 [4]\n    nop                 side 1 [7]    ; low nibble (address counter), ignored\n    jmp x--, poll       side 0 [3]    ; still busy\n    mov pins, null      side 0 [1]    ; RW = 0: the LCD releases the bus\n    set pindirs, 0x7F   side 0\nnext:\n    nop                 side 0\n.wrap\n",
+   "clkdiv": 4,
+   "pins": {
+    "out_base": 0,
+    "out_count": 6,
+    "set_base": 0,
+    "set_count": 7,
+    "in_base": 3,
+    "side_base": 6
+   },
+   "shift": {
+    "in_right": false
+   },
+   "own": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "show": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "tx": [
+    3156,
+    3286
+   ],
+   "cycles": 700,
+   "names": {
+    "0": "D4",
+    "1": "D5",
+    "2": "D6",
+    "3": "D7",
+    "4": "RS",
+    "5": "RW",
+    "6": "E"
+   }
+  }
+ },
+ {
+  "id": "record_replay",
+  "title": "Record and replay",
+  "cfg": {
+   "scenario": "record_replay",
+   "n_pins": 2,
+   "edges": [
+    [
+     10,
+     1
+    ],
+    [
+     26,
+     3
+    ],
+    [
+     42,
+     2
+    ],
+    [
+     90,
+     0
+    ],
+    [
+     170,
+     1
+    ],
+    [
+     186,
+     3
+    ],
+    [
+     340,
+     0
+    ],
+    [
+     640,
+     2
+    ],
+    [
+     656,
+     0
+    ]
+   ]
+  }
+ }
 ]
