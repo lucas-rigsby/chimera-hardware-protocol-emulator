@@ -31,8 +31,7 @@
 
 <main>
   <section class="code">
-    <div class="tabs" role="tablist">
-      <button role="tab" id="tabProgram" aria-selected="true" aria-controls="program">Program</button>
+    <div class="tabs" id="tabs" role="tablist">
       <button role="tab" id="tabSetup" aria-selected="false" aria-controls="cfg">Setup</button>
     </div>
     <div class="editor" id="program" role="tabpanel">
@@ -47,6 +46,7 @@
   </section>
 
   <aside>
+    <section id="receivedBox" hidden><h2>Received</h2><table id="received"></table></section>
     <section><h2 id="stateTitle">Registers</h2><table id="state"></table></section>
     <section id="rxBox"><h2>RX FIFO</h2><ol id="rx"></ol></section>
     <section id="timingBox"><h2>Timing</h2><table id="timing"></table></section>

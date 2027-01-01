@@ -1,5 +1,146 @@
 [
  {
+  "id": "four_engines",
+  "title": "Four protocols at once",
+  "cfg": {
+   "cycles": 13000,
+   "engines": [
+    {
+     "title": "UART",
+     "source": "; UART TX, 8N1, LSB first, on GPIO8 (uo_out[2]).\n; PERIOD = 434 + 7/256 clks per bit at 50 MHz = 115 200 baud.\n.assume period=50e6/115200\n.timing start, stop, 3904, 3908   ; start bit to stop bit = 9 periods = 3906.2 clks\n    set pins, 1              ; idle high\n    set y, 7                 ; arm 8 clks ahead (D = now + 1 + y): the first wait lands on D with 2- or 4-clk slots\n.wrap_target\n    pull                     ; next byte from the host\n    mov deadline, y          ; D = now + 8\n    set x, 7\n    wait 1 deadline+         ; releases exactly at D; D += PERIOD\nstart:\n    set pins, 0              ; start bit\nbit:\n    wait 1 deadline+         ; end of the previous bit, to the clk\n    out pins, 1              ; data bit\n    jmp x--, bit\n    wait 1 deadline+\nstop:\n    set pins, 1              ; stop bit\n    wait 1 deadline+         ; hold the stop bit for one period\n.wrap\n",
+     "period": 434.02734375,
+     "pins": {
+      "out_base": 8,
+      "out_count": 1,
+      "set_base": 8,
+      "set_count": 1
+     },
+     "shift": {
+      "out_right": true
+     },
+     "own": [
+      8
+     ],
+     "tx": [
+      72,
+      105
+     ],
+     "names": {
+      "8": "TX"
+     }
+    },
+    {
+     "title": "LEDs",
+     "source": "; WS2812 / WS2812B (NeoPixel) transmitter, 800 kHz class, on GPIO8 (uo_out[2]).\n;\n; Pins:   DIN = side-set pin 0 (SIDE_BASE = 8). Line idles low.\n; Shift:  out_right = False (MSB first), autopull, pull_thresh = 24.\n; CLKDIV: 1.0 (a slot every clk at 50 MHz). PERIOD = reset length in clks\n;         (15000 = 300 us: meets WS2812B-V5's > 280 us and the older > 50 us).\n;\n; Host words, per frame:\n;   1. N = number of LEDs (0 sends only a reset);\n;   2. N words of color, each 0xGGRRBB00 (GRB order, as the LED shifts it in;\n;      bits 7:0 are ignored).\n; The host must keep the TX FIFO fed inside a frame: if it runs dry, the line\n; stays low, and after 50 us the LEDs latch early.\n;\n; Bit cell = 32 slots = 64 clks = 1.28 us (781 kHz):\n;   0: high 20 clks (T0H 0.40 us), low 44 clks (T0L 0.88 us)\n;   1: high 40 clks (T1H 0.80 us), low 24 clks (T1L 0.48 us)\n; Datasheet (WS2812B): T0H 0.40, T1H 0.80, T0L 0.85, T1L 0.45 us, all +-150 ns.\n; The last bit of each LED is one clk longer low (the LED-count check).\n.define H 4                         ; slots - 1 per 20 clks: 9 with 2-clk slots, 4 with 4-clk\n.define L 4                         ; low tail: 10 with 2-clk slots, 4 with 4-clk\n.side_set 1\n.assume mode=normal\n.timing bit, bit, 64, 68            ; one bit cell, rising edge to rising edge\n.wrap_target\n    pull            side 0          ; N, the LED count\n    out y, 32       side 0\n    jmp y--, bit    side 0          ; y = N - 1; N = 0 goes straight to reset\n    jmp reset       side 0\nbit:\n    out x, 1        side 0          ; low (1 clk); autopulls the next LED's color\n    jmp !x, zero    side 1 [H]     ; high 20 clks\n    jmp tail        side 1 [H]     ; a 1 stays high 20 more\nzero:\n    nop             side 0 [H]     ; a 0 is low 20 extra\ntail:\n    jmp !osre, bit  side 0 [L]     ; low 22 (+1 for the out) ; bits left in this LED\n    jmp y--, bit    side 0          ; next LED\nreset:\n    mov deadline, null side 0       ; D = now + 1 (v4)\n    wait 1 deadline+   side 0       ; D = now + PERIOD\n    wait 1 deadline    side 0       ; hold low for the reset (latch)\n.wrap\n",
+     "period": 15000,
+     "pins": {
+      "side_base": 9
+     },
+     "shift": {
+      "out_right": false,
+      "autopull": true,
+      "pull_thresh": 24
+     },
+     "own": [
+      9
+     ],
+     "tx": [
+      4,
+      1090453504,
+      3355463680,
+      1610678016,
+      13148160
+     ],
+     "names": {
+      "9": "DIN"
+     }
+    },
+    {
+     "title": "Motor",
+     "source": "; DShot motor-control transmitter (DShot150/300/600; DShot1200 in fast mode).\n; Written after the rtl-freeze tag (R34).\n;\n; Pin (push-pull, idles low): GPIO10 (uo_out[4]); OUT and SET windows base 10, count 1.\n; PERIOD = one eighth of a bit: 50e6 / (8 * rate), DShot600: 10.4167 clks.\n; SHIFTCTRL: IN right, OUT right, no auto push or pull.\n; CRCCFG = 0x83 (W = 4, LSB rule, source OUT), CRCPOLY = 0x8 (x^4 + 1): this\n; \"CRC\" is the XOR of the nibbles, DShot's checksum.\n;\n; Host word per frame: bits 11:1 throttle or command (0-2047), bit 0 telemetry\n; request. The firmware appends the checksum and sends 16 bits, MSB first.\n; A 1 is high for 6/8 of the bit and a 0 for 3/8. At least 8 bit times of low\n; separate two frames.\n.wrap_target\n    set pins, 0\n    pull\n    mov y, osr\n    mov crc, null\n    out null, 8\n    out null, 4             ; crc = checksum of the 12 bits\n    mov x, crc\n    in x, 4\n    in y, 12                ; ISR[31:16] = value, checksum\n    mov osr, ::isr          ; frame MSB now leaves first\n    set x, 15\n    mov deadline, null\nbit:\n    wait 1 deadline+        ; 0/8\n    set pins, 1\n    wait 1 deadline+        ; 1/8\n    wait 1 deadline+        ; 2/8\n    wait 1 deadline+        ; 3/8: a 0 falls here\n    out pins, 1\n    wait 1 deadline+        ; 4/8\n    wait 1 deadline+        ; 5/8\n    wait 1 deadline+        ; 6/8: a 1 falls here\n    set pins, 0\n    wait 1 deadline+        ; 7/8\n    jmp x--, bit\n    set x, 63\ngap:\n    wait 1 deadline+\n    jmp x--, gap\n.wrap\n",
+     "period": 10.416666666666666,
+     "crccfg": 131,
+     "crcpoly": 8,
+     "pins": {
+      "out_base": 10,
+      "out_count": 1,
+      "set_base": 10,
+      "set_count": 1
+     },
+     "own": [
+      10
+     ],
+     "tx": [
+      400,
+      1000,
+      1600,
+      2200,
+      2800,
+      3400
+     ],
+     "names": {
+      "10": "DSHOT"
+     }
+    },
+    {
+     "title": "I2C",
+     "source": "; I2C controller, write transfers, 100 kHz standard mode (R18, partial: write only).\n;\n; Pins (open drain: out value stays 0, pindir 1 pulls low, pindir 0 releases):\n;   SDA = GPIO0  (OUT and SET window, IN_BASE)\n;   SCL = GPIO1  (side-set on pindirs)\n; PERIOD = 125 clks = a quarter of the 10 us bit at 50 MHz.\n;\n; Host words (OUT shifts left, MSB first):\n;   [31]    START before this byte\n;   [30]    STOP after this byte\n;   [29:22] byte (address byte is (addr << 1) | R/W)\n; Each byte's ACK bit is pushed to the RX FIFO (0 = ACK, 1 = NACK).\n;\n; Timing (quarters of 2.5 us): SCL low 2q = 5 us (>= 4.7), SCL high 2q = 5 us\n; (>= 4.0), START hold 2q = 5 us (>= 4.0), STOP setup 2q = 5 us (>= 4.0), data\n; set 1q = 2.5 us before SCL rises (>= 0.25).\n.side_set 1 opt pindirs\n.assume period=125\n.timing bit, bit, 476, 500        ; 100 kHz; the first SDA change of a byte is up to 24 clks late\nnext:\n    pull\n    out x, 1                     ; START flag\n    jmp !x, byte\n    mov deadline, null           ; re-arm the quarter clock at each START\n    set pindirs, 0     side 0    ; release SDA and SCL (bus idle)\n    wait 1 deadline+\n    wait 1 deadline+\n    set pindirs, 1               ; SDA falls while SCL is high: START\n    wait 1 deadline+\n    wait 1 deadline+             ; START hold: 2 quarters\nbyte:\n    out y, 1                     ; STOP flag\n    mov osr, ~osr                ; invert: out pindirs pulls low for 0 bits\n    set x, 7\nbit:\n    out pindirs, 1     side 1    ; SCL low, then SDA = data bit\n    wait 1 deadline+\n    nop                side 0    ; SCL released (rises)\n    wait 1 deadline+\n    wait 1 deadline+\n    nop                side 1    ; SCL low\n    wait 1 deadline+\n    jmp x--, bit\n    set pindirs, 0               ; release SDA for the ACK bit\n    wait 1 deadline+\n    nop                side 0    ; SCL high\n    wait 1 deadline+\n    in pins, 1                   ; sample ACK in the middle of SCL high\n    push\n    wait 1 deadline+\n    nop                side 1    ; SCL low\n    wait 1 deadline+\n    jmp !y, next                 ; no STOP: next byte\n    set pindirs, 1               ; SDA low\n    wait 1 deadline+\n    nop                side 0    ; SCL high\n    wait 1 deadline+\n    wait 1 deadline+             ; STOP setup: 2 quarters\n    set pindirs, 0               ; SDA rises while SCL is high: STOP\n    wait 1 deadline+\n    jmp next\n",
+     "period": 125,
+     "pins": {
+      "out_base": 0,
+      "out_count": 1,
+      "set_base": 0,
+      "set_count": 1,
+      "in_base": 0,
+      "side_base": 1
+     },
+     "shift": {
+      "out_right": false,
+      "in_right": false
+     },
+     "own": [
+      0,
+      1
+     ],
+     "tx": [
+      2818572288,
+      1149239296
+     ],
+     "names": {
+      "0": "SDA",
+      "1": "SCL"
+     }
+    }
+   ],
+   "devices": [
+    {
+     "kind": "uart",
+     "title": "Serial terminal",
+     "pin": 8,
+     "baud": 115200
+    },
+    {
+     "kind": "ws2812",
+     "title": "LED strip",
+     "pin": 9
+    },
+    {
+     "kind": "dshot",
+     "title": "Motor throttle",
+     "pin": 10,
+     "rate": 600000
+    },
+    {
+     "kind": "i2c",
+     "title": "I2C device 0x50",
+     "scl": 1,
+     "sda": 0,
+     "address": 80
+    }
+   ]
+  }
+ },
+ {
   "id": "uart_tx",
   "title": "UART transmit",
   "cfg": {

@@ -19,6 +19,10 @@ FILES = {
     "asm/timing.py": ROOT / "sw/asm/timing.py",
     "iss/__init__.py": ROOT / "sw/iss/__init__.py",
     "iss/iss.py": ROOT / "sw/iss/iss.py",
+    "proto/__init__.py": ROOT / "sw/proto/__init__.py",
+    "proto/bench.py": ROOT / "sw/proto/bench.py",
+    "protocols/industrial_peers.py": ROOT / "sw/protocols/industrial_peers.py",
+    "protocols/serial_peers.py": ROOT / "sw/protocols/serial_peers.py",
     "runner.py": ROOT / "site/playground/runner.py",
 }
 FILES.update({f"programs/{p.name}": p for p in sorted((ROOT / "sw/programs").glob("*.asm"))})

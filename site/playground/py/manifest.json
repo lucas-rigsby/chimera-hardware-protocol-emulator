@@ -6,5 +6,9 @@
  "iss/iss.py",
  "programs/record.asm",
  "programs/replay.asm",
+ "proto/__init__.py",
+ "proto/bench.py",
+ "protocols/industrial_peers.py",
+ "protocols/serial_peers.py",
  "runner.py"
 ]

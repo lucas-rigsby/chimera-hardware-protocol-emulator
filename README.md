@@ -41,7 +41,8 @@ one, is in [sw/protocols/README.md](sw/protocols/README.md).
 
 The **[playground](https://lucas-rigsby.github.io/chimera-hardware-protocol-emulator/playground/)**
 runs the assembler and the reference model in your browser, so you can edit a program, run
-it and look at the pins without having the chip. Its source is in `site/playground/`, and
+it and look at the pins without having the chip. The first example runs four
+protocols at once, one per engine. Its source is in `site/playground/`, and
 `make site` builds a local copy. If you want to write a program of your own,
 [docs/assembler.md](docs/assembler.md) is the place to start.
 

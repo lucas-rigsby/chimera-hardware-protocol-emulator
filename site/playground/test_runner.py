@@ -1,9 +1,16 @@
 """Every playground example runs and does what its title says (CPython check of
 the same code the browser runs). Run: python3 -m pytest site/playground/test_runner.py"""
 import json
+import shutil
 from pathlib import Path
 
+import pytest
+
 import runner
+
+import proto  # noqa: E402
+
+proto.__path__.append(str(Path(__file__).parents[2] / "sw/proto"))      # proto.sigrok is not on the page
 
 EX = {e["id"]: e for e in json.loads((Path(__file__).parent / "examples.json").read_text())}
 
@@ -81,6 +88,63 @@ def test_hd44780():
     falls = [out[c - 1] for c, lv in edges(out, 6) if not lv]
     nibbles = [v & 0xF for v in falls if not v >> 5 & 1]          # writes: RW low
     assert nibbles == [4, 8, 6, 9], nibbles
+
+
+def test_four_engines():
+    """R20: four unchanged firmware files run together, and every device reads its message."""
+    cfg = EX["four_engines"]["cfg"]
+    for e, name in ((0, "uart_tx"), (2, "dshot_tx"), (3, "i2c_controller")):
+        assert runner.assemble(cfg["engines"][e]["source"]).words == firmware(name)
+    r = runner.run(cfg)
+    assert r["ok"], r["error"]
+    assert [d["errors"] for d in r["received"]] == [[]] * 4, r["received"]
+    uart, leds, motor, i2c = r["received"]
+    assert uart["text"] == "Hi" and i2c["text"] == "12" and r["engines"][3]["rx"] == [0, 0]
+    assert leds["colors"] == ["#ff4000", "#00c850", "#0060ff", "#c800a0"]
+    assert motor["text"] == "200, 500, 800, 1100, 1400, 1700"
+    assert all(t["ok"] for e in r["engines"] for t in e["timing"])
+
+
+def test_engines_do_not_disturb_each_other():
+    """R9: with the other three programs replaced by an endless jump, each engine's pins
+    are the same on every clk. The idle programs keep the original length, so that
+    loading takes as long and all engines start on the same turn."""
+    cfg = EX["four_engines"]["cfg"]
+    def idle(c):
+        n = len(runner._assemble(c).words)
+        return dict(title="idle", source="here: jmp here\n" + "nop\n" * (n - 1), period=c["period"])
+    together = runner.run(cfg)["pins"]
+    for e, c in enumerate(cfg["engines"]):
+        others = [x if i == e else idle(x) for i, x in enumerate(cfg["engines"])]
+        alone = runner.run(dict(cfg, engines=others))
+        assert alone["ok"], alone["error"]
+        mask = sum(1 << g for g in c["own"])
+        assert [v & mask for v in alone["pins"]] == [v & mask for v in together], c["title"]
+
+
+@pytest.mark.skipif(not (shutil.which("sigrok-cli")), reason="needs sigrok-cli")
+def test_four_engines_sigrok():
+    """An independent decoder reads the same four messages from the pins."""
+    from proto.bench import Capture
+    from proto.sigrok import decode
+    r = runner.run(EX["four_engines"]["cfg"])
+    cap = Capture(levels={g: [v >> g & 1 for v in r["pins"]] for g in range(19)}, cycles=r["cycles"])
+    assert [a.text for a in decode(cap, "uart", {"rx": 8}, {"baudrate": 115200}, "rx-data")] == ["48", "69"]
+    assert [a.text for a in decode(cap, "rgb_led_ws281x", {"din": 9}, ann="rgb")] == r["received"][1]["colors"]
+    duty = [float(a.text.rstrip("%")) for a in decode(cap, "pwm", {"data": 10}, ann="duty-cycle")]
+    frames = [200, 500, 800, 1100, 1400, 1700]
+    bits = [(t << 5 | (t << 1 ^ t >> 3 ^ t >> 7) & 15) >> i & 1 for t in frames for i in range(15, -1, -1)]
+    inside = [(d, b) for i, (d, b) in enumerate(zip(duty, bits)) if i % 16 != 15]
+    assert len(inside) == 90 and all((d > 56) == bool(b) for d, b in inside), inside
+    i2c = [a.text for a in decode(cap, "i2c", {"scl": 1, "sda": 0})]
+    assert [t for t in i2c if ":" in t or t in ("ACK", "NACK")] == ["Address write: 50", "ACK", "Data write: 12", "ACK"]
+
+
+def test_engine_error_names_its_engine():
+    cfg = EX["four_engines"]["cfg"]
+    bad = [dict(x, source="jmp nowhere") if i == 2 else x for i, x in enumerate(cfg["engines"])]
+    r = runner.run(dict(cfg, engines=bad))
+    assert not r["ok"] and r["engine"] == 2 and r["error"].startswith("Motor"), r
 
 
 def test_record_replay():

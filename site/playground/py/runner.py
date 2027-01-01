@@ -25,6 +25,11 @@ Config (all fields optional except `source`):
                 {"gpio":2, "kind":"loop", "from":0} ],
   "scenario": "record_replay" (optional, see run_record_replay)
 }
+
+Several engines at once: {"engines": [...], "cycles": 12000, "devices": [...]}. Each
+entry of `engines` is a config as above with a "title"; entry e runs on engine e from
+its own 64-word bank. `devices` are the parts on the other end of the wires (see
+DEVICES); they answer on the pins and report what they received.
 """
 from __future__ import annotations
 
@@ -42,18 +47,12 @@ for cand in [HERE, HERE / "py"] + [p / "sw" for p in HERE.parents]:
 from asm.asm import AsmError, assemble          # noqa: E402
 from asm.timing import Analysis                 # noqa: E402
 from iss.iss import ENG_BASE, Host, System, record_replay, replay_error  # noqa: E402
+from proto.bench import I2CTarget, Peer, engine_regs  # noqa: E402
+from protocols.industrial_peers import DshotEsc  # noqa: E402
+from protocols.serial_peers import UartSink      # noqa: E402
 
 CLK_HZ = 50_000_000
 NGPIO = 19
-
-
-def _fixed(v: float, int_bits: int) -> tuple[int, int]:
-    whole = int(v)
-    frac = int(round((v - whole) * 256))
-    if frac == 256:
-        whole, frac = whole + 1, 0
-    assert 0 <= whole < (1 << int_bits), "value out of range"
-    return whole, frac
 
 
 def _pad_in(stim, cycle: int, prev_out: int) -> int:
@@ -106,40 +105,66 @@ def _drive(sysm: System, stim, ui_prev: int, cycle: int, prev_out: int):
     return ui_in, uio_in, v
 
 
+TRACE = ("pc", "phase", "x", "y", "isr", "osr", "isr_count", "osr_count", "dl", "txl", "rxl")
+
+
+def _assemble(cfg: dict, origin: int = 0):
+    settings = dict(clkdiv=float(cfg.get("clkdiv", 1.0)), fast=False)   # the page has no fast mode
+    if "period" in cfg:
+        settings["period"] = float(cfg["period"])
+    return assemble(cfg["source"], origin=origin, settings=settings, reject=False)
+
+
+def _setup(h: Host, e: int, cfg: dict, prog):
+    r = engine_regs(cfg)
+    h.load(e, prog, execctrl=r["execctrl"], shiftctrl=r["shiftctrl"],
+           pinctrl=r["pinctrl"], clkdiv=r["clkdiv"])
+    if "period" in r:
+        h.wr(ENG_BASE(e) + 12, r["period"])
+    h.wr(ENG_BASE(e) + 10, int(cfg.get("patmask", 0)))
+    h.wr(ENG_BASE(e) + 11, int(cfg.get("patval", 0)))
+    h.wr(ENG_BASE(e) + 6, int(cfg.get("crccfg", 0)))
+    h.wr(ENG_BASE(e) + 7, int(cfg.get("crcpoly", 0)))
+
+
+def _sample(t: dict, s: System, n: int):
+    e = s.eng[n]
+    for k, v in zip(TRACE, (e.pc, 2 if e.delay_cnt else (1 if e.stalled else 0), e.x, e.y, e.isr,
+                            e.osr, e.isr_count, e.osr_count, (e.dl - s.cycle) & 0xFFFF_FFFF,
+                            s.tx[n].level, s.rx[n].level)):
+        t[k].append(v)
+
+
+def _watch(s: System, n_engines: int) -> list[list]:
+    """Per engine, the (cycle, pc) of every instruction it completes from now on."""
+    done, execute = [[] for _ in range(n_engines)], s._execute
+
+    def executed(e, old, en, *rest):
+        execute(e, old, en, *rest)
+        if not en.stalled and e < n_engines:
+            done[e].append((s.cycle, old.pc))
+    s._execute = executed
+    return done
+
+
+def _program(prog, done) -> dict:
+    return {"words": prog.words, "lines": prog.lines, "origin": prog.origin,
+            "labels": prog.labels, "timing": _timing(prog, done)}
+
+
 def run(cfg: dict) -> dict:
     if cfg.get("scenario") == "record_replay":
         return run_record_replay(cfg)
-    src = cfg["source"]
+    if "engines" in cfg:
+        return run_engines(cfg)
     try:
-        settings = dict(clkdiv=float(cfg.get("clkdiv", 1.0)), fast=False)   # the page has no fast mode
-        if "period" in cfg:
-            settings["period"] = float(cfg["period"])
-        prog = assemble(src, settings=settings, reject=False)
+        prog = _assemble(cfg)
     except AsmError as exc:
         return {"ok": False, "error": str(exc)}
     s = System()
     h = Host(s)
-    pins = cfg.get("pins", {})
-    sh = cfg.get("shift", {})
-    shiftctrl = (int(bool(sh.get("autopush"))) | int(bool(sh.get("autopull"))) << 1
-                 | int(sh.get("in_right", True)) << 2 | int(sh.get("out_right", True)) << 3
-                 | (int(sh.get("push_thresh", 32)) & 63) << 4
-                 | (int(sh.get("pull_thresh", 32)) & 63) << 10
-                 | int(bool(sh.get("join_tx"))) << 16 | int(bool(sh.get("join_rx"))) << 17)
-    pinctrl = (int(pins.get("out_base", 0)) | int(pins.get("out_count", 0)) << 5
-               | int(pins.get("set_base", 0)) << 11 | int(pins.get("set_count", 0)) << 16
-               | int(pins.get("in_base", 0)) << 20 | int(pins.get("side_base", 0)) << 25)
-    ci, cf = _fixed(float(cfg.get("clkdiv", 1.0)), 16)
     try:
-        h.load(0, prog, execctrl=int(pins.get("jmp_pin", 0)) << 16, shiftctrl=shiftctrl,
-               pinctrl=pinctrl, clkdiv=ci << 16 | cf << 8)
-        if "period" in cfg:
-            pi, pf = _fixed(float(cfg["period"]), 16)   # R12: 16.8
-            h.wr(ENG_BASE(0) + 12, pi << 8 | pf)
-        h.wr(ENG_BASE(0) + 10, int(cfg.get("patmask", 0)))
-        h.wr(ENG_BASE(0) + 11, int(cfg.get("patval", 0)))
-        h.wr(ENG_BASE(0) + 6, int(cfg.get("crccfg", 0)))
-        h.wr(ENG_BASE(0) + 7, int(cfg.get("crcpoly", 0)))
+        _setup(h, 0, cfg, prog)
         if cfg.get("own"):
             h.own({g: 0 for g in cfg["own"]})
         tx = list(cfg.get("tx", []))
@@ -147,52 +172,136 @@ def run(cfg: dict) -> dict:
         return {"ok": False, "error": f"configuration rejected: {exc}"}
     stim = cfg.get("stimulus", [])
     n = max(1, min(int(cfg.get("cycles", 20000)), 200_000))
-    trace = {k: [] for k in ("out", "oe", "inp", "pc", "phase", "x", "y", "isr", "osr",
-                             "isr_count", "osr_count", "dl", "txl", "rxl")}
+    trace = {k: [] for k in ("out", "oe", "inp") + TRACE}
     rx_words = []
     start = s.cycle
     h.wr(0x00, 1)                                  # enable engine 0
     prev_out = 0
     error = None
-    done, execute = [], s._execute
-
-    def executed(e, old, en, *rest):
-        execute(e, old, en, *rest)
-        if not en.stalled:
-            done.append((s.cycle, old.pc))
-    s._execute = executed
+    done = _watch(s, 1)
     try:
         for c in range(n):
             if tx and not s.tx[0].full:            # host keeps the TX FIFO topped up
                 s.host_tx_push(0, int(tx.pop(0)) & 0xFFFF_FFFF)
             elif s.rx[0].q:                        # and drains RX, one op per cycle
                 rx_words.append(s.host_rx_pop(0))
-            e = s.eng[0]
-            trace["pc"].append(e.pc)
-            trace["phase"].append(2 if e.delay_cnt else (1 if e.stalled else 0))
-            trace["x"].append(e.x)
-            trace["y"].append(e.y)
-            trace["isr"].append(e.isr)
-            trace["osr"].append(e.osr)
-            trace["isr_count"].append(e.isr_count)
-            trace["osr_count"].append(e.osr_count)
-            trace["dl"].append((e.dl - s.cycle) & 0xFFFF_FFFF)
-            trace["txl"].append(s.tx[0].level)
-            trace["rxl"].append(s.rx[0].level)
+            _sample(trace, s, 0)
             ui, uio, v = _drive(s, stim, 0, c, prev_out)
             trace["inp"].append(v)
-            o = s.step(ui_in=ui, uio_in=uio)
+            s.step(ui_in=ui, uio_in=uio)
             out = s.out_q & ((1 << NGPIO) - 1)
             trace["out"].append(out)
             trace["oe"].append(s.oe_q & ((1 << NGPIO) - 1))
             prev_out = out
     except AssertionError as exc:
         error = f"cycle {s.cycle - start}: {exc}"
-    timing = _timing(prog, done)
     return {"ok": error is None, "error": error, "cycles": len(trace["pc"]),
-            "clk_hz": CLK_HZ, "words": prog.words, "lines": prog.lines,
-            "origin": prog.origin, "labels": prog.labels, "trace": trace,
-            "rx": rx_words, "stats": s.stats, "timing": timing}
+            "clk_hz": CLK_HZ, "trace": trace, "rx": rx_words, "stats": s.stats,
+            **_program(prog, done[0])}
+
+
+# ------------------------------------------------------------------ several engines
+class Ws2812Strip(Peer):
+    """A chain of WS2812 LEDs: a high time over 0.6 us is a 1, 24 bits (G, R, B) a color."""
+
+    def __init__(self, pin):
+        self.pin, self.prev, self.rise, self.bits, self.colors = pin, 0, 0, "", []
+
+    def step(self, cycle, levels):
+        v = levels >> self.pin & 1
+        if v and not self.prev:
+            self.rise = cycle
+        elif self.prev and not v:
+            self.bits += "01"[cycle - self.rise > 30]
+            if len(self.bits) == 24:
+                g, r, b = (int(self.bits[i:i + 8], 2) for i in (0, 8, 16))
+                self.colors.append(f"#{r:02x}{g:02x}{b:02x}")
+                self.bits = ""
+        self.prev = v
+        return {}
+
+
+def _dshot_report(esc: DshotEsc) -> dict:
+    return {"text": ", ".join(str(f >> 5) for f in esc.frames), "errors": esc.errors}
+
+
+# kind -> (model from its config, what the model received)
+DEVICES = {
+    "uart": (lambda d: UartSink(d["pin"], d["baud"]),
+             lambda m: {"text": bytes(m.bytes).decode("latin-1"),
+                        "errors": ["framing error"] * m.framing_errors}),
+    "ws2812": (lambda d: Ws2812Strip(d["pin"]), lambda m: {"colors": m.colors, "errors": []}),
+    "dshot": (lambda d: DshotEsc(d["pin"], d["rate"]), _dshot_report),
+    "i2c": (lambda d: I2CTarget(d["scl"], d["sda"], d["address"]),
+            lambda m: {"text": " ".join(f"{b:02x}" for t in m.transactions for b in t), "errors": []}),
+}
+
+
+def run_engines(cfg: dict) -> dict:
+    """Up to four programs at once, one per engine, with a device on each set of wires."""
+    engines = cfg["engines"]
+    if not 1 <= len(engines) <= 4:
+        return {"ok": False, "error": "the chip has four engines"}
+    progs = []
+    for e, c in enumerate(engines):
+        try:
+            p = _assemble(c, origin=64 * e)
+            if p.origin != 64 * e or len(p.words) > 64:
+                raise AsmError("the program must fit the engine's 64-word bank")
+            progs.append(p)
+        except AsmError as exc:
+            return {"ok": False, "error": f"{c.get('title', f'engine {e}')}: {exc}", "engine": e}
+    s = System()
+    h = Host(s)
+    owner = {}
+    try:
+        for e, (c, p) in enumerate(zip(engines, progs)):
+            _setup(h, e, c, p)
+            for g in c.get("own", []):
+                assert g not in owner, f"GPIO{g} belongs to engines {owner.get(g)} and {e}"
+                owner[g] = e
+        h.own(owner)
+        models = [DEVICES[d["kind"]][0](d) for d in cfg.get("devices", [])]
+    except (AssertionError, KeyError) as exc:
+        return {"ok": False, "error": f"configuration rejected: {exc}"}
+    n, k = max(1, min(int(cfg.get("cycles", 12000)), 50_000)), len(engines)
+    tx, rx = [list(c.get("tx", [])) for c in engines], [[] for _ in engines]
+    traces, pins = [{f: [] for f in TRACE} for _ in engines], []
+    start, error, levels = s.cycle, None, _resolve(s, {})
+    h.wr(0x00, (1 << k) - 1)                       # all engines start in the same clk
+    done = _watch(s, k)
+    try:
+        for c in range(n):
+            e = c % k                              # one host access per clk, in turn
+            if tx[e] and not s.tx[e].full:
+                s.host_tx_push(e, int(tx[e].pop(0)) & 0xFFFF_FFFF)
+            elif s.rx[e].q:
+                rx[e].append(s.host_rx_pop(e))
+            drive = {}
+            for m in models:
+                drive.update(m.step(c, levels))
+            levels = _resolve(s, drive)
+            pins.append(levels)
+            for i, t in enumerate(traces):
+                _sample(t, s, i)
+            s.step(ui_in=((levels >> 14) & 0x1F) << 3, uio_in=levels & 0xFF)
+    except AssertionError as exc:
+        error = f"cycle {s.cycle - start}: {exc}"
+    return {"ok": error is None, "error": error, "cycles": len(pins), "clk_hz": CLK_HZ, "pins": pins,
+            "engines": [{"trace": t, "rx": r, **_program(p, d)}
+                        for t, r, p, d in zip(traces, rx, progs, done)],
+            "received": [dict(DEVICES[d["kind"]][1](m), title=d.get("title", d["kind"]))
+                         for d, m in zip(cfg.get("devices", []), models)]}
+
+
+def _resolve(s: System, drive: dict) -> int:
+    """Pin levels with pull-ups: every driver of a pin, chip or device, can pull it low."""
+    on = s.oe_q | 0x3F00                           # uo_out (GPIO8-13) is always driven
+    lv = ~on | s.out_q
+    for g, v in drive.items():
+        if not v:
+            lv &= ~(1 << g)
+    return lv & ((1 << NGPIO) - 1)
 
 
 def _timing(prog, done) -> list[dict]:

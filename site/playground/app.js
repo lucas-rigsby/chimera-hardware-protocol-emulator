@@ -4,6 +4,9 @@
 const $ = (id) => document.getElementById(id);
 const NS_PER_CLK = 20;
 let py = null, runner = null, examples = [], result = null;
+// The engine whose program, registers and timing are on the page. `multi` holds the
+// setup and source of every engine when the example runs several.
+let engine = 0, multi = null, ran = null;
 let view = { t0: 0, t1: 1, cursor: 0, marker: null, rows: [], total: 1 };
 
 // ------------------------------------------------------------------ boot
@@ -48,7 +51,12 @@ function showError(msg) { const e = $("error"); e.hidden = !msg; e.textContent =
 // ------------------------------------------------------------------ editor
 function loadCfg(cfg) {
   const rest = { ...cfg };
-  if (cfg.scenario === "record_replay") {
+  multi = cfg.engines ? cfg.engines.map((e) => e.source) : null;
+  engine = 0; result = null; ran = null;
+  if (multi) {
+    $("source").value = multi[0];
+    rest.engines = cfg.engines.map(({ source, ...e }) => e);
+  } else if (cfg.scenario === "record_replay") {
     $("source").value = "; cycle  level of GPIO0-" + (cfg.n_pins - 1) + " (edges at least 16 clks apart)\n" +
       cfg.edges.map(([t, v]) => `${String(t).padEnd(7)} ${v}`).join("\n") + "\n";
     delete rest.edges;
@@ -57,25 +65,52 @@ function loadCfg(cfg) {
     delete rest.source;
   }
   $("cfg").value = JSON.stringify(rest, null, 2);
-  result = null;
+  programTabs(cfg.engines);
   $("source").scrollTop = $("source").scrollLeft = 0;
   paint();
 }
 
+// One Program tab, or one per engine.
+function programTabs(engines) {
+  $("tabs").querySelectorAll(".prog").forEach((b) => b.remove());
+  (engines || [{ title: "Program" }]).forEach((e, i) => {
+    const b = document.createElement("button");
+    b.className = "prog"; b.role = "tab"; b.textContent = e.title || `Engine ${i}`;
+    b.setAttribute("aria-controls", "program");
+    b.onclick = () => { selectEngine(i); showTab(i); };
+    $("tabs").insertBefore(b, $("tabSetup"));
+  });
+  showTab(0);
+}
+
+function showTab(i) {                                    // -1: the setup
+  $("program").hidden = i < 0; $("cfg").hidden = i >= 0;
+  [...$("tabs").children].forEach((b, k, all) =>
+    b.setAttribute("aria-selected", i < 0 ? k === all.length - 1 : k === i));
+  if (i >= 0) syncScroll();
+}
+
+function selectEngine(i) {
+  if (!multi || i === engine) return;
+  multi[engine] = $("source").value;
+  engine = i;
+  $("source").value = multi[i];
+  $("source").scrollTop = $("source").scrollLeft = 0;
+  result = ran ? { ...ran, ...ran.engines[i] } : null;
+  paint();
+  if (!result) return;
+  renderRx(result.rx); renderTiming(result.timing); updateCursor();
+}
+
 function wireEditor() {
   const src = $("source");
-  src.addEventListener("input", () => { if (result) result.lines = null; paint(); });
+  src.addEventListener("input", () => { if (result) result.lines = null;
+    if (ran) ran.engines[engine].lines = null; paint(); });
   src.addEventListener("scroll", syncScroll);
   src.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && !e.shiftKey) { e.preventDefault(); document.execCommand("insertText", false, "    "); }
   });
-  const tab = (setup) => {
-    $("program").hidden = setup; $("cfg").hidden = !setup;
-    $("tabProgram").setAttribute("aria-selected", !setup); $("tabSetup").setAttribute("aria-selected", setup);
-    if (!setup) syncScroll();
-  };
-  $("tabProgram").onclick = () => tab(false);
-  $("tabSetup").onclick = () => tab(true);
+  $("tabSetup").onclick = () => showTab(-1);
 }
 
 function syncScroll() {
@@ -113,6 +148,11 @@ function currentCfg() {
       .map((l) => l.split(/\s+/).map(Number));
     return { ...rest, edges };
   }
+  if (multi) {
+    multi[engine] = $("source").value;
+    if (rest.engines?.length !== multi.length) throw new Error(`Setup: "engines" needs ${multi.length} entries`);
+    return { ...rest, engines: rest.engines.map((e, i) => ({ ...e, source: multi[i] })) };
+  }
   return { ...rest, source: $("source").value };
 }
 
@@ -131,7 +171,11 @@ async function run() {
   }
   $("run").disabled = false; $("run").textContent = "Run";
   if (result.error) showError(result.error);
+  ran = result.engines ? result : null;
+  const bad = result.engine;                             // the engine whose program was rejected
+  if (bad !== undefined) { selectEngine(bad); showTab(bad); return; }
   if (result.scenario === "record_replay") renderScenario(result);
+  else if (ran) renderEngines(ran, cfg);
   else if (result.trace) renderRun(result, cfg);
 }
 
@@ -168,8 +212,28 @@ function renderRun(r, cfg) {
   for (let c = 1; c < n; c++) if (tr.phase[c] !== phTr[phTr.length - 1][1]) phTr.push([c, tr.phase[c]]);
   rows.push({ name: "engine", kind: "phase", tr: phTr });
   setView(rows, n);
+  $("receivedBox").hidden = true;
   renderRx(r.rx);
   renderTiming(r.timing);
+  updateCursor();
+}
+
+// Every engine's pins, and what the device on each set of wires received.
+function renderEngines(r, cfg) {
+  const rows = [];
+  cfg.engines.forEach((e, i) => (e.own || []).forEach((g) =>
+    rows.push({ ...bitRow(e.names?.[g] || "", `GPIO${g}`, r.pins, g), engine: i })));
+  result = { ...r, ...r.engines[engine] };
+  setView(rows, r.cycles);
+  renderRx(result.rx); renderTiming(result.timing);
+  $("receivedBox").hidden = !r.received.length;
+  $("received").innerHTML = table(r.received.map((d) => {
+    const got = d.colors
+      ? d.colors.map((c) => `<span class="led" style="background:${c}" title="${c}"></span>`).join("")
+      : escapeHtml(d.text || "");
+    const bad = d.errors.length ? `<span class="bad">${escapeHtml(d.errors[0])}</span>` : "";
+    return [escapeHtml(d.title), (got || (bad ? "" : "nothing")) + (got && bad ? "<br>" : "") + bad];
+  }));
   updateCursor();
 }
 
@@ -189,7 +253,7 @@ function renderScenario(r) {
     ["Offset", fmtTime(r.offset)],
     ["Largest error", r.same ? fmtTime(r.max_error) : '<span class="bad">edges differ</span>'],
   ]);
-  $("rxBox").hidden = $("timingBox").hidden = true;
+  $("rxBox").hidden = $("timingBox").hidden = $("receivedBox").hidden = true;
   updateCursor();
 }
 
@@ -249,6 +313,10 @@ function draw() {
   view.rows.forEach((row, i) => {
     const top = AXIS_H + i * ROW_H, hi = top + 6, lo = top + ROW_H - 7, mid = (hi + lo) / 2;
     const tr = row.tr, ink = css(row.color || "--ink");
+    if (row.engine !== undefined && i && row.engine !== view.rows[i - 1].engine) {
+      g.fillStyle = css("--rule"); g.fillRect(0, top, W, 1);
+    }
+    if (row.engine !== undefined && row.engine === engine) { g.fillStyle = css("--ink"); g.fillRect(0, top + 1, 4, ROW_H - 1); }
     g.fillStyle = ink; g.fillText(row.name, 16, mid);
     if (row.pin) { g.fillStyle = css("--dim"); g.fillText(row.pin, 56, mid); g.fillStyle = ink; }
     g.save(); g.beginPath(); g.rect(LABEL_W, 0, plotW, H); g.clip();
@@ -335,6 +403,8 @@ function wireWave() {
   });
   cv.addEventListener("pointerup", (e) => {
     if (drag && !drag.moved) {
+      const row = view.rows[Math.floor((e.offsetY - AXIS_H) / ROW_H)];
+      if (row?.engine !== undefined) { selectEngine(row.engine); if ($("cfg").hidden) showTab(row.engine); }
       const t = snap(tAt(e), e);
       if (e.shiftKey) view.marker = t; else view.cursor = t;
       updateCursor();
