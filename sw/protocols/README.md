@@ -67,7 +67,7 @@ for a decoder's channels, options and annotation classes.
 
 ## Status
 
-33 firmware programs, all passing on the reference model (`sw/iss`). The
+35 firmware programs, all passing on the reference model (`sw/iss`). The
 lockstep test (`tb/test_core_lockstep.py`, R33) replays the protocol tests on the RTL. "Words" is the
 assembled size; one IMEM bank holds 64 (R3). "Referee" is the sigrok decoder,
 or the peer model where sigrok has none. Each family's `GAPS_<family>.md`
@@ -105,12 +105,14 @@ collects those findings in one list.
 | Industrial (R34, after the freeze) | `modbus_rtu_client` | 48 | modbus | `test_industrial.py`: published read example, ±2 % server clock, write, exception, broadcast, corrupt reply | R34 |
 | | `dshot_tx` | 27 | pwm + ESC model | DShot150, 300, 600; 1200 in fast mode | R34 |
 | | `hd44780_4bit` | 23 | peer model (no sigrok decoder) | reset sequence, text, busy flag, AC limits, bus contention | R34 |
+| Video (R34, after the freeze) | `vga_sync` + `vga_pixels` | 16 + 39 | monitor model (no sigrok decoder) | `test_video.py`: a whole 640x480 frame, sync pulses, any enable moment, beside I2S and UART; 2 engines and both DMEM banks | R34 |
 | Record/replay | `sw/programs/record.asm`, `replay.asm` | | trace comparison | `sw/iss/test_iss.py` (P14 over random traces; `--p14` runs 1000) | R37 |
 
 "—" in the Req column means a bonus protocol: not claimed (the spec's
 out-of-scope list covers protocols it does not name), and written before
-`rtl-freeze`, so it cannot count toward R34. The industrial family was written after
-the tag. See [`GAPS_industrial.md`](GAPS_industrial.md).
+`rtl-freeze`, so it cannot count toward R34. The industrial and video families were
+written after the tag. See [`GAPS_industrial.md`](GAPS_industrial.md) and
+[`GAPS_video.md`](GAPS_video.md).
 
 Every test file also has "teeth" checks: each firmware was broken on purpose
 once and its test failed.

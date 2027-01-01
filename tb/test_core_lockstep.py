@@ -352,6 +352,7 @@ PROTOCOLS = [
     ("test_industrial", "test_modbus_read_registers", {"baud_error": 0.0}, "R34 Modbus RTU"),
     ("test_industrial", "test_dshot", {"rate": 600_000}, "R34 DShot"),
     ("test_industrial", "test_hd44780_text", {}, "R34 HD44780"),
+    ("test_video", "test_vga_first_rows", {}, "R34 VGA"),
 ]
 
 

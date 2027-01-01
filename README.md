@@ -32,8 +32,8 @@ GitHub actions check it.
   edge within one engine turn.
 - **A simple host link:** a microcontroller loads programs and moves data over SPI.
 
-33 firmware programs cover serial, debug, PS/2, automotive, lighting, sensor, media
-and industrial protocols. Three of them (Modbus RTU, DShot, HD44780) were written after
+35 firmware programs cover serial, debug, PS/2, automotive, lighting, sensor, media,
+industrial and video protocols. Modbus RTU, DShot, HD44780 and VGA were written after
 the hardware was frozen. The full list, with the independent decoder that judges each
 one, is in [sw/protocols/README.md](sw/protocols/README.md).
 
@@ -42,7 +42,7 @@ one, is in [sw/protocols/README.md](sw/protocols/README.md).
 The **[playground](https://lucas-rigsby.github.io/chimera-hardware-protocol-emulator/playground/)**
 runs the assembler and the reference model in your browser, so you can edit a program, run
 it and look at the pins without having the chip. The first example runs four
-protocols at once, one per engine. Its source is in `site/playground/`, and
+protocols at once, one per engine, and the second draws a VGA picture. Its source is in `site/playground/`, and
 `make site` builds a local copy. If you want to write a program of your own,
 [docs/assembler.md](docs/assembler.md) is the place to start.
 

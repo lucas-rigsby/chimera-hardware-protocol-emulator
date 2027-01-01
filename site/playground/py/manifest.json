@@ -10,5 +10,6 @@
  "proto/bench.py",
  "protocols/industrial_peers.py",
  "protocols/serial_peers.py",
+ "protocols/video_peers.py",
  "runner.py"
 ]

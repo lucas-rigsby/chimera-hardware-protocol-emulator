@@ -7,6 +7,7 @@ let py = null, runner = null, examples = [], result = null;
 // The engine whose program, registers and timing are on the page. `multi` holds the
 // setup and source of every engine when the example runs several.
 let engine = 0, multi = null, ran = null;
+let live = null;                                         // the run in progress: {stop}
 let view = { t0: 0, t1: 1, cursor: 0, marker: null, rows: [], total: 1 };
 
 // ------------------------------------------------------------------ boot
@@ -14,7 +15,7 @@ async function boot() {
   examples = await (await fetch("examples.json")).json();
   const sel = $("example");
   examples.forEach((ex, i) => sel.add(new Option(ex.title, i)));
-  sel.onchange = () => { if (sel.value !== "") { loadCfg(examples[sel.value].cfg); run(); } };
+  sel.onchange = async () => { await stopLive(); if (sel.value !== "") { loadCfg(examples[sel.value].cfg); run(); } };
   const shared = readHash();
   if (shared) {
     sel.add(new Option("Shared program", ""), 0); sel.value = "";
@@ -53,6 +54,9 @@ function loadCfg(cfg) {
   const rest = { ...cfg };
   multi = cfg.engines ? cfg.engines.map((e) => e.source) : null;
   engine = 0; result = null; ran = null;
+  ["screenBox", "receivedBox", "rxBox", "timingBox"].forEach((b) => { $(b).hidden = true; });
+  $("state").innerHTML = "";
+  setView([], 10);
   if (multi) {
     $("source").value = multi[0];
     rest.engines = cfg.engines.map(({ source, ...e }) => e);
@@ -159,11 +163,13 @@ function currentCfg() {
 // ------------------------------------------------------------------ run
 async function run() {
   if (!runner) return;
+  if (live) { stopLive(); return; }
   let cfg;
   try { cfg = currentCfg(); } catch (e) { showError(e.message); return; }
   showError("");
   $("run").disabled = true; $("run").textContent = "Running…";
   await new Promise((r) => setTimeout(r, 20));        // let the status paint
+  if (cfg.engines) { await runLive(cfg); return; }
   try {
     result = JSON.parse(runner.run_json(JSON.stringify(cfg)));
   } catch (err) {
@@ -171,12 +177,66 @@ async function run() {
   }
   $("run").disabled = false; $("run").textContent = "Run";
   if (result.error) showError(result.error);
-  ran = result.engines ? result : null;
-  const bad = result.engine;                             // the engine whose program was rejected
-  if (bad !== undefined) { selectEngine(bad); showTab(bad); return; }
   if (result.scenario === "record_replay") renderScenario(result);
-  else if (ran) renderEngines(ran, cfg);
   else if (result.trace) renderRun(result, cfg);
+}
+
+// Several engines: run in small steps, so that the page stays alive and a picture
+// appears while it is scanned out. The Run button stops it.
+function runLive(cfg) {
+  live = { stop: false };
+  live.ended = (async () => {
+    ran = null;
+    try {
+      const go = JSON.parse(runner.start_json(JSON.stringify(cfg)));
+      if (go.error) {
+        showError(go.error);
+        if (go.engine !== null) { selectEngine(go.engine); showTab(go.engine); }
+        return;
+      }
+      $("run").disabled = false; $("run").textContent = "Stop";
+      let lines = 0;
+      for (let done = false; !done && !live.stop;) {
+        const s = JSON.parse(runner.step_json(3200, lines));
+        done = s.done;
+        if (s.picture) lines = drawPicture(s.picture, lines);
+        $("screenBox").hidden = !s.picture;
+        $("measure").textContent = `${fmtTime(s.at)} of ${fmtTime(go.total)}`;
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      ran = JSON.parse(runner.result_json());
+      if (ran.error) showError(ran.error);
+      renderEngines(ran, cfg);
+    } catch (err) { showError(String(err)); }
+  })();
+  const me = live;
+  return live.ended.finally(() => {
+    if (live === me) live = null;
+    $("run").disabled = false; $("run").textContent = "Run";
+  });
+}
+
+async function stopLive() {
+  if (!live) return;
+  live.stop = true;
+  const l = live;
+  await l.ended;
+  if (live === l) live = null;
+}
+
+// Each line is 640 pixels as hex digits, drawn as a monitor shows it.
+function drawPicture(rows, from) {
+  const g = $("screen").getContext("2d");
+  if (!from) { g.fillStyle = "#000"; g.fillRect(0, 0, 640, 480); }
+  rows.forEach((hex, k) => {
+    const line = g.createImageData(640, 1);
+    for (let x = 0; x < 640; x++) {
+      const lit = (parseInt(hex[x >> 2], 16) >> (3 - (x & 3))) & 1;
+      line.data.fill(lit ? 255 : 0, 4 * x, 4 * x + 3); line.data[4 * x + 3] = 255;
+    }
+    g.putImageData(line, 0, (from + k) % 480);
+  });
+  return from + rows.length;
 }
 
 // ------------------------------------------------------------------ rendering: normal run
@@ -218,13 +278,27 @@ function renderRun(r, cfg) {
   updateCursor();
 }
 
+function changes(pins, g) {
+  const tr = [];
+  pins.forEach(([c, v]) => {
+    const b = (v >> g) & 1;
+    if (!tr.length || b !== tr[tr.length - 1][1]) tr.push([c, b]);
+  });
+  return tr;
+}
+
 // Every engine's pins, and what the device on each set of wires received.
 function renderEngines(r, cfg) {
   const rows = [];
   cfg.engines.forEach((e, i) => (e.own || []).forEach((g) =>
-    rows.push({ ...bitRow(e.names?.[g] || "", `GPIO${g}`, r.pins, g), engine: i })));
+    rows.push({ name: e.names?.[g] || `GPIO${g}`, pin: e.names?.[g] && `GPIO${g}`, kind: "bit",
+                tr: changes(r.pins, g), engine: i })));
   result = { ...r, ...r.engines[engine] };
   setView(rows, r.cycles);
+  const seen = result.trace.pc.length;
+  if (seen && seen < r.cycles) {                         // a long run: open on the recorded part
+    view.t0 = view.cursor = r.first; view.t1 = r.first + seen;
+  }
   renderRx(result.rx); renderTiming(result.timing);
   $("receivedBox").hidden = !r.received.length;
   $("received").innerHTML = table(r.received.map((d) => {
@@ -430,7 +504,13 @@ function updateCursor() {
   const c = view.cursor, d = Math.abs(view.marker - c);
   $("measure").textContent = view.marker === null ? `${fmtTime(c)}   clk ${c}` : `Δ ${fmtTime(d)}   ${d} clks`;
   if (!result?.trace) return;
-  const tr = result.trace, i = Math.min(c, result.cycles - 1);
+  const tr = result.trace, i = Math.min(c, result.cycles - 1) - (result.first || 0);
+  if (tr.pc[i] === undefined) {
+    $("stateTitle").textContent = "Registers";
+    $("state").innerHTML = table([["Recorded", tr.pc.length ? `${fmtTime(result.first)} to ${fmtTime(result.first + tr.pc.length)}` : "not reached"]]);
+    paint();
+    return;
+  }
   const hex = (v) => (v >>> 0).toString(16).padStart(8, "0");
   const left = tr.dl[i] | 0, pc = tr.pc[i];
   $("stateTitle").textContent = "Registers";

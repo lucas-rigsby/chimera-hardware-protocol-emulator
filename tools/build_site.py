@@ -23,6 +23,7 @@ FILES = {
     "proto/bench.py": ROOT / "sw/proto/bench.py",
     "protocols/industrial_peers.py": ROOT / "sw/protocols/industrial_peers.py",
     "protocols/serial_peers.py": ROOT / "sw/protocols/serial_peers.py",
+    "protocols/video_peers.py": ROOT / "sw/protocols/video_peers.py",
     "runner.py": ROOT / "site/playground/runner.py",
 }
 FILES.update({f"programs/{p.name}": p for p in sorted((ROOT / "sw/programs").glob("*.asm"))})

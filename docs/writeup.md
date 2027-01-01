@@ -147,20 +147,26 @@ misunderstood UART, the test will still pass. To avoid that, we let
 [sigrok](https://sigrok.org), an open-source logic analyzer, be the judge. It looks at the
 pins and reports what it sees, for every protocol it has a decoder for.
 
-There are 33 programs, and their tests give 179 passes in normal mode and 180 in fast
+There are 35 programs, and their tests give 187 passes in normal mode and 187 in fast
 mode. Each mode also has one expected failure, which is CAN at 1 Mbit/s with a 90% sample
 point, a case that our own specification rules out.
 
 **Freeze it, then add protocols.** Any chip can claim to be general. To test the claim, we
-froze the hardware, tagged it `rtl-freeze`, and only then wrote three more protocols:
+froze the hardware, tagged it `rtl-freeze`, and only then wrote four more protocols:
 
 | Written after the freeze | Instructions | The hard part |
 |---|---|---|
 | Modbus RTU client | 48 | An industrial bus where silence means something |
 | DShot | 27 | Drone motors, with a 4-bit checksum |
 | HD44780 | 23 | Character display: a parallel bus that talks back |
+| VGA | 55 | A 640×480 picture, where two engines have to agree to within a pixel |
 
-All three were successfully implemented without any change to the hardware.
+![The picture a monitor model received from the simulated chip: the word Chimera above four logic traces](figures/vga.png)
+
+*One VGA frame as the monitor model received it. The picture is 160×120 pixels from data
+memory, each drawn 4×4, and it uses two of the four engines.*
+
+All four were successfully implemented without any change to the hardware.
 
 **Prove the tricky blocks.** For a few small but tricky blocks, we went further than
 testing and proved them formally. A formal tool searched for *any* sequence of inputs that

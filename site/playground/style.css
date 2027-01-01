@@ -76,6 +76,7 @@ table { width: 100%; border-collapse: collapse; font: 13px/1.4 var(--mono); }
 th, td { padding: 3px 0; text-align: left; border-top: 1px solid var(--rule); }
 th { font: 14px/1.4 var(--sans); color: var(--dim); }
 td:last-child { text-align: right; }
+#screen { display: block; width: 100%; max-width: 640px; background: #000; }
 .led { display: inline-block; width: 22px; height: 14px; margin-left: 4px; vertical-align: -2px;
   border: 1px solid var(--rule); }
 .bad { color: var(--mark); font-weight: 700; }

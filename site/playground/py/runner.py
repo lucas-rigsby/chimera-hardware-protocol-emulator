@@ -29,7 +29,9 @@ Config (all fields optional except `source`):
 Several engines at once: {"engines": [...], "cycles": 12000, "devices": [...]}. Each
 entry of `engines` is a config as above with a "title"; entry e runs on engine e from
 its own 64-word bank. `devices` are the parts on the other end of the wires (see
-DEVICES); they answer on the pins and report what they received.
+DEVICES); they answer on the pins and report what they received. "picture" is up to 120
+strings of 160 '#' or '.', put in data memory for vga_pixels. "trace": [first, last]
+limits the register trace of a long run to those clks.
 """
 from __future__ import annotations
 
@@ -50,6 +52,7 @@ from iss.iss import ENG_BASE, Host, System, record_replay, replay_error  # noqa:
 from proto.bench import I2CTarget, Peer, engine_regs  # noqa: E402
 from protocols.industrial_peers import DshotEsc  # noqa: E402
 from protocols.serial_peers import UartSink      # noqa: E402
+from protocols.video_peers import HEIGHT, VgaMonitor, pack  # noqa: E402
 
 CLK_HZ = 50_000_000
 NGPIO = 19
@@ -135,13 +138,13 @@ def _sample(t: dict, s: System, n: int):
         t[k].append(v)
 
 
-def _watch(s: System, n_engines: int) -> list[list]:
-    """Per engine, the (cycle, pc) of every instruction it completes from now on."""
+def _watch(s: System, n_engines: int, first: int = 0, last: int = 1 << 32) -> list[list]:
+    """Per engine, the (cycle, pc) of every instruction it completes in cycles first to last."""
     done, execute = [[] for _ in range(n_engines)], s._execute
 
     def executed(e, old, en, *rest):
         execute(e, old, en, *rest)
-        if not en.stalled and e < n_engines:
+        if not en.stalled and e < n_engines and first <= s.cycle < last:
             done[e].append((s.cycle, old.pc))
     s._execute = executed
     return done
@@ -234,64 +237,115 @@ DEVICES = {
     "dshot": (lambda d: DshotEsc(d["pin"], d["rate"]), _dshot_report),
     "i2c": (lambda d: I2CTarget(d["scl"], d["sda"], d["address"]),
             lambda m: {"text": " ".join(f"{b:02x}" for t in m.transactions for b in t), "errors": []}),
+    "vga": (lambda d: VgaMonitor(d["hsync"], d["vsync"], d["video"]),
+            lambda m: {"text": f"{min(len(m.lines), HEIGHT)} of {HEIGHT} lines", "errors": m.errors}),
 }
 
 
-def run_engines(cfg: dict) -> dict:
-    """Up to four programs at once, one per engine, with a device on each set of wires."""
-    engines = cfg["engines"]
-    if not 1 <= len(engines) <= 4:
-        return {"ok": False, "error": "the chip has four engines"}
-    progs = []
-    for e, c in enumerate(engines):
+class ConfigError(Exception):
+    def __init__(self, text, engine=None):
+        super().__init__(text)
+        self.engine = engine
+
+
+class Engines:
+    """Up to four programs at once, one per engine, with a device on each set of wires.
+    Call advance() until it returns True, then result(). The page does this in small steps
+    so that it can draw a VGA picture while the chip scans it out."""
+
+    def __init__(self, cfg: dict):
+        engines = cfg["engines"]
+        if not 1 <= len(engines) <= 4:
+            raise ConfigError("the chip has four engines")
+        self.progs = []
+        for e, c in enumerate(engines):
+            try:
+                p = _assemble(c, origin=64 * e)
+                if p.origin != 64 * e or len(p.words) > 64:
+                    raise AsmError("the program must fit the engine's 64-word bank")
+                self.progs.append(p)
+            except AsmError as exc:
+                raise ConfigError(f"{c.get('title', f'engine {e}')}: {exc}", e) from exc
+        self.s = s = System()
+        h = Host(s)
+        owner = {}
         try:
-            p = _assemble(c, origin=64 * e)
-            if p.origin != 64 * e or len(p.words) > 64:
-                raise AsmError("the program must fit the engine's 64-word bank")
-            progs.append(p)
-        except AsmError as exc:
-            return {"ok": False, "error": f"{c.get('title', f'engine {e}')}: {exc}", "engine": e}
-    s = System()
-    h = Host(s)
-    owner = {}
+            if "picture" in cfg:                       # both DMEM banks to the engine that draws it
+                e = int(cfg.get("picture_engine", 1))
+                h.wr(0x0B, e | e << 2)
+                for a, w in enumerate(pack(cfg["picture"])[:1024]):
+                    s.host_write_dmem(a, w)
+                    s.step()
+            for e, (c, p) in enumerate(zip(engines, self.progs)):
+                _setup(h, e, c, p)
+                for g in c.get("own", []):
+                    assert g not in owner, f"GPIO{g} belongs to engines {owner.get(g)} and {e}"
+                    owner[g] = e
+            h.own(owner)
+            self.devices = cfg.get("devices", [])
+            self.models = [DEVICES[d["kind"]][0](d) for d in self.devices]
+        except (AssertionError, KeyError) as exc:
+            raise ConfigError(f"configuration rejected: {exc}") from exc
+        self.total = max(1, min(int(cfg.get("cycles", 12000)), 2_000_000))
+        self.first, self.last = cfg.get("trace", [0, min(self.total, 50_000)])   # registers: this window only
+        self.tx, self.rx = [list(c.get("tx", [])) for c in engines], [[] for _ in engines]
+        self.traces, self.pins = [{f: [] for f in TRACE} for _ in engines], []
+        self.n, self.error, self.levels = 0, None, _resolve(s, {})
+        h.wr(0x00, (1 << len(engines)) - 1)            # all engines start together
+        self.done = _watch(s, len(engines), s.cycle + self.first, s.cycle + self.last)
+
+    def advance(self, clks: int) -> bool:
+        s, tx, k = self.s, self.tx, len(self.tx)
+        levels, models = self.levels, self.models
+        try:
+            for c in range(self.n, min(self.n + clks, self.total)):
+                e = c % k                              # one host access per clk, in turn
+                if tx[e] and not s.tx[e].full:
+                    s.host_tx_push(e, int(tx[e].pop(0)) & 0xFFFF_FFFF)
+                elif s.rx[e].q:
+                    self.rx[e].append(s.host_rx_pop(e))
+                drive = {}
+                for m in models:
+                    drive.update(m.step(c, levels))
+                levels = _resolve(s, drive)
+                if not self.pins or self.pins[-1][1] != levels:
+                    self.pins.append([c, levels])
+                if self.first <= c < self.last:
+                    for i, t in enumerate(self.traces):
+                        _sample(t, s, i)
+                s.step(ui_in=((levels >> 14) & 0x1F) << 3, uio_in=levels & 0xFF)
+                self.n = c + 1
+        except AssertionError as exc:
+            self.error = f"cycle {self.n}: {exc}"
+        self.levels = levels
+        return self.error is not None or self.n >= self.total
+
+    def picture(self, start: int) -> list[str] | None:
+        """Lines `start` onward that the monitor has drawn, 640 pixels each as hex."""
+        for m in self.models:
+            if isinstance(m, VgaMonitor):
+                return [f"{v:0160x}" for v in m.lines[start:]]
+        return None
+
+    def result(self) -> dict:
+        """`pins` lists [clk, levels] at every change; `trace` covers clks first to last."""
+        return {"ok": self.error is None, "error": self.error, "cycles": self.n, "clk_hz": CLK_HZ,
+                "pins": self.pins, "first": self.first,
+                "engines": [{"trace": t, "rx": r, **_program(p, d)}
+                            for t, r, p, d in zip(self.traces, self.rx, self.progs, self.done)],
+                "received": [dict(DEVICES[d["kind"]][1](m), title=d.get("title", d["kind"]))
+                             for d, m in zip(self.devices, self.models)]}
+
+
+def run_engines(cfg: dict) -> dict:
     try:
-        for e, (c, p) in enumerate(zip(engines, progs)):
-            _setup(h, e, c, p)
-            for g in c.get("own", []):
-                assert g not in owner, f"GPIO{g} belongs to engines {owner.get(g)} and {e}"
-                owner[g] = e
-        h.own(owner)
-        models = [DEVICES[d["kind"]][0](d) for d in cfg.get("devices", [])]
-    except (AssertionError, KeyError) as exc:
-        return {"ok": False, "error": f"configuration rejected: {exc}"}
-    n, k = max(1, min(int(cfg.get("cycles", 12000)), 50_000)), len(engines)
-    tx, rx = [list(c.get("tx", [])) for c in engines], [[] for _ in engines]
-    traces, pins = [{f: [] for f in TRACE} for _ in engines], []
-    start, error, levels = s.cycle, None, _resolve(s, {})
-    h.wr(0x00, (1 << k) - 1)                       # all engines start in the same clk
-    done = _watch(s, k)
-    try:
-        for c in range(n):
-            e = c % k                              # one host access per clk, in turn
-            if tx[e] and not s.tx[e].full:
-                s.host_tx_push(e, int(tx[e].pop(0)) & 0xFFFF_FFFF)
-            elif s.rx[e].q:
-                rx[e].append(s.host_rx_pop(e))
-            drive = {}
-            for m in models:
-                drive.update(m.step(c, levels))
-            levels = _resolve(s, drive)
-            pins.append(levels)
-            for i, t in enumerate(traces):
-                _sample(t, s, i)
-            s.step(ui_in=((levels >> 14) & 0x1F) << 3, uio_in=levels & 0xFF)
-    except AssertionError as exc:
-        error = f"cycle {s.cycle - start}: {exc}"
-    return {"ok": error is None, "error": error, "cycles": len(pins), "clk_hz": CLK_HZ, "pins": pins,
-            "engines": [{"trace": t, "rx": r, **_program(p, d)}
-                        for t, r, p, d in zip(traces, rx, progs, done)],
-            "received": [dict(DEVICES[d["kind"]][1](m), title=d.get("title", d["kind"]))
-                         for d, m in zip(cfg.get("devices", []), models)]}
+        r = Engines(cfg)
+    except ConfigError as exc:
+        out = {"ok": False, "error": str(exc)}
+        return out if exc.engine is None else dict(out, engine=exc.engine)
+    while not r.advance(100_000):
+        pass
+    return r.result()
 
 
 def _resolve(s: System, drive: dict) -> int:
@@ -340,3 +394,26 @@ def run_record_replay(cfg: dict) -> dict:
 
 def run_json(cfg_json: str) -> str:
     return json.dumps(run(json.loads(cfg_json)))
+
+
+_live = None
+
+
+def start_json(cfg_json: str) -> str:
+    """Begin a multi-engine run for the page; continue with step_json."""
+    global _live
+    try:
+        _live = Engines(json.loads(cfg_json))
+    except ConfigError as exc:
+        return json.dumps({"error": str(exc), "engine": exc.engine})
+    return json.dumps({"total": _live.total})
+
+
+def step_json(clks: int, lines: int) -> str:
+    """Run on for `clks`; return the picture lines the monitor drew after the first `lines`."""
+    done = _live.advance(clks)
+    return json.dumps({"done": done, "at": _live.n, "picture": _live.picture(lines)})
+
+
+def result_json() -> str:
+    return json.dumps(_live.result())

@@ -90,6 +90,14 @@ def test_hd44780():
     assert nibbles == [4, 8, 6, 9], nibbles
 
 
+def levels(r):
+    """Pin levels on every clk, from the change list."""
+    out = []
+    for (c, v), (d, _) in zip(r["pins"], r["pins"][1:] + [[r["cycles"], 0]]):
+        out += [v] * (d - c)
+    return out
+
+
 def test_four_engines():
     """R20: four unchanged firmware files run together, and every device reads its message."""
     cfg = EX["four_engines"]["cfg"]
@@ -113,13 +121,13 @@ def test_engines_do_not_disturb_each_other():
     def idle(c):
         n = len(runner._assemble(c).words)
         return dict(title="idle", source="here: jmp here\n" + "nop\n" * (n - 1), period=c["period"])
-    together = runner.run(cfg)["pins"]
+    together = levels(runner.run(cfg))
     for e, c in enumerate(cfg["engines"]):
         others = [x if i == e else idle(x) for i, x in enumerate(cfg["engines"])]
         alone = runner.run(dict(cfg, engines=others))
         assert alone["ok"], alone["error"]
         mask = sum(1 << g for g in c["own"])
-        assert [v & mask for v in alone["pins"]] == [v & mask for v in together], c["title"]
+        assert [v & mask for v in levels(alone)] == [v & mask for v in together], c["title"]
 
 
 @pytest.mark.skipif(not (shutil.which("sigrok-cli")), reason="needs sigrok-cli")
@@ -128,7 +136,7 @@ def test_four_engines_sigrok():
     from proto.bench import Capture
     from proto.sigrok import decode
     r = runner.run(EX["four_engines"]["cfg"])
-    cap = Capture(levels={g: [v >> g & 1 for v in r["pins"]] for g in range(19)}, cycles=r["cycles"])
+    cap = Capture(levels={g: [v >> g & 1 for v in levels(r)] for g in range(19)}, cycles=r["cycles"])
     assert [a.text for a in decode(cap, "uart", {"rx": 8}, {"baudrate": 115200}, "rx-data")] == ["48", "69"]
     assert [a.text for a in decode(cap, "rgb_led_ws281x", {"din": 9}, ann="rgb")] == r["received"][1]["colors"]
     duty = [float(a.text.rstrip("%")) for a in decode(cap, "pwm", {"data": 10}, ann="duty-cycle")]
@@ -138,6 +146,24 @@ def test_four_engines_sigrok():
     assert len(inside) == 90 and all((d > 56) == bool(b) for d, b in inside), inside
     i2c = [a.text for a in decode(cap, "i2c", {"scl": 1, "sda": 0})]
     assert [t for t in i2c if ":" in t or t in ("ACK", "NACK")] == ["Address write: 50", "ACK", "Data write: 12", "ACK"]
+
+
+def test_vga():
+    """R34: the page's VGA example is the real firmware and picture. Its first lines are right."""
+    cfg = EX["vga"]["cfg"]
+    for e, name in enumerate(("vga_sync", "vga_pixels")):
+        assert runner.assemble(cfg["engines"][e]["source"]).words == firmware(name)
+    picture = (Path(__file__).parents[2] / "sw/protocols/vga_pixels/picture.txt").read_text().split()
+    assert cfg["picture"] == picture
+    r = runner.Engines(dict(cfg, cycles=1600 * 41, trace=[1600 * 36, 1600 * 37]))
+    while not r.advance(6400):
+        pass
+    out = r.result()
+    assert out["ok"] and out["received"][0]["errors"] == [], out["received"]
+    want = [int("".join("01"[c == "#"] * 4 for c in row), 2) for row in picture[:2]]
+    assert [int(x, 16) for x in r.picture(0)][:5] == [want[0]] * 4 + [want[1]]
+    assert len(out["engines"][0]["trace"]["pc"]) == 1600
+    assert all(t["ok"] for e in out["engines"] for t in e["timing"])
 
 
 def test_engine_error_names_its_engine():
